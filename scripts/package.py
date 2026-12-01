@@ -24,6 +24,7 @@ destination = root / 'dist' / f'gentool-{version}.zip'
 destination.parent.mkdir(exist_ok=True)
 files = ['app.py', 'pipeline.py', 'launcher.py', 'README.md', 'VERSION', 'start.sh', 'start.bat', 'CHANGELOG.md']
 files += [str(p.relative_to(root)) for p in (root / 'web').glob('*') if p.is_file()]
+files += [str(p.relative_to(root)) for p in (root / 'docs' / 'screenshots').glob('*.jpg') if p.is_file()]
 with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as archive:
     for name in files:
         archive.write(root / name, 'gentool/' + name.replace('\\', '/'))
