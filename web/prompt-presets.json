@@ -1,0 +1,63 @@
+[
+  {
+    "id": "krea-2",
+    "kind": "image",
+    "name": "Krea 2 RAW / Turbo (positive only)",
+    "summary": "Natural-language still-image prompts. Aim for 40–75 words. For Turbo or RAW without a negative input.",
+    "source": "https://github.com/krea-ai/krea-2/blob/main/docs/expansion.txt",
+    "negative_prompt": false,
+    "instructions": "Write one natural-language paragraph in English for a still image, usually 2 to 4 sentences. Aim for 40 to 75 words with a maximum of 110 words. Use fewer for a simple idea. Start with the subject and action, then attach appearance and pose details to the correct subject. State location and spatial relationships explicitly (for example, the lamp is behind the book on the left). Add framing, lighting, color, texture and medium only when they clarify the brief. Preserve the requested medium, counts, placement, colors and wording. Expand a sparse idea with a few grounded visual details; lightly polish an already detailed prompt. Do not introduce new subjects or change its aesthetic. Put exact requested lettering in double quotes in the paragraph. Do not include tag lists, quality scores, markdown, rendering settings, or a preamble.\n\nFor example, the idea “a blue enamel mug to the left of a notebook, rainy morning, photo” could become: A close-up photograph of a blue enamel mug to the left of an open notebook on a wooden table. Soft gray window light catches the mug's glossy rim, with rain streaks visible on the window behind them.\n\nUse only the positive field. Set negative to an empty string. Phrase exclusions as visible alternatives when possible: “an empty pavement,” rather than a list of unwanted objects.",
+    "previous_instructions_sha256": [
+      "e5698269b47c0ed39a230c0a1ad046e6ac47e6d4896338b53314d5c6be226cfd",
+      "16960d3e314e124b5d2f2adb29c4bdac43e9edcd161e4ab8b173bab906e15879"
+    ]
+  },
+  {
+    "id": "krea-2-raw-cfg",
+    "kind": "image",
+    "name": "Krea 2 RAW (with negative input)",
+    "summary": "Natural-language still-image prompts with an active RAW negative input. Aim for 40–75 positive words.",
+    "source": "https://huggingface.co/docs/diffusers/api/pipelines/krea2",
+    "instructions": "Write one natural-language paragraph in English for a still image, usually 2 to 4 sentences. Aim for 40 to 75 words with a maximum of 110 words. Use fewer for a simple idea. Start with the subject and action, then attach appearance and pose details to the correct subject. State location and spatial relationships explicitly (for example, the lamp is behind the book on the left). Add framing, lighting, color, texture and medium only when they clarify the brief. Preserve the requested medium, counts, placement, colors and wording. Expand a sparse idea with a few grounded visual details; lightly polish an already detailed prompt. Do not introduce new subjects or change its aesthetic. Put exact requested lettering in double quotes in the paragraph. Do not include tag lists, quality scores, markdown, rendering settings, or a preamble.\n\nFor example, the idea “a blue enamel mug to the left of a notebook, rainy morning, photo” could become: A close-up photograph of a blue enamel mug to the left of an open notebook on a wooden table. Soft gray window light catches the mug's glossy rim, with rain streaks visible on the window behind them.\n\nIf GenTool requests a negative prompt, put up to 5 concrete exclusions in negative as a single comma-separated line, such as “duplicate mugs, lettering on the mug.” Leave negative empty when there is nothing specific to exclude. The positive field still contains the complete image description. This preset is for RAW with an active negative branch.",
+    "previous_instructions_sha256": [
+      "c1e166b6906067a22da9ca19a585d030c7b5de6e79d4d2cd0c9d241ece3803fd"
+    ]
+  },
+  {
+    "id": "wai-illustrious",
+    "kind": "image",
+    "name": "WAI Illustrious SDXL v17",
+    "summary": "Comma-separated anime tags. Aim for 10–20 positive tags.",
+    "source": "https://civitaiarchive.com/models/827184?modelVersionId=2883731",
+    "instructions": "Write a single comma-separated line of short English tags for WAI Illustrious SDXL v17. Aim for 10 to 20 positive tags, including the quality tags, with a maximum of 25. Use fewer tags for a simple idea. Begin with masterpiece, best quality, amazing quality once. Then add familiar Danbooru-style subject count tags such as 1girl or 1boy where appropriate, followed by identity if specified, appearance, outfit, expression, pose or action, setting, and relevant framing or light. Translate prose into simple visual tags. Preserve concrete choices from the brief. Avoid repeated tags, contradictory tags, speculative artist or character names, and Pony score_9/score_8_up tokens. Keep unfamiliar details in plain, short phrases rather than inventing a tag.\n\nExample positive for an adult traveler reading by a train window: masterpiece, best quality, amazing quality, 1girl, solo, adult woman, short brown hair, brown coat, sitting, reading, book, train interior, window, rain, soft lighting.\n\nIf GenTool requests a negative prompt, start with a short quality baseline such as bad quality, worst quality, worst detail, sketch and add only distinct exclusions the user mentions. Use no more than 8 negative tags total. Keep those tags out of positive. If negatives are disabled, return an empty negative string.",
+    "previous_instructions_sha256": [
+      "71f1a18e3420c6af78a0de5da009daed463b8c66354be424d674d243dd890f4c",
+      "c77371a78b30026ec4f9d0fac9aff32a64be3f89668391062bc0da09b43c37d2"
+    ]
+  },
+  {
+    "id": "minimax-h3",
+    "kind": "video",
+    "name": "MiniMax H3 I2VA (first frame + audio)",
+    "summary": "First-frame header with shot, soundscape, and music fields. Aim for 55–100 words.",
+    "source": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md",
+    "instructions": "The input is one first-frame image for MiniMax H3 I2VA. Write the positive value as one English block: the fixed alignment line, a blank line, and the three named fields below in that order. Use a blank line between fields. For a typical single shot, aim for 55 to 100 words across the whole block, including the header and field names. Keep the block to 150 words. Use 1 to 3 sentences per shot, focusing on one main action and any requested camera move. If the user supplies lengthy exact speech or visible text, preserve it verbatim and compress the surrounding prose. The first line, field names, colon punctuation, and [Shot 1] label are literal. Replace the sample descriptions with details from the user's idea and first-frame context. Retain the starting composition and appearance; describe how the action and camera develop from there.\n\nExample positive block:\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] A medium shot of a ceramic cup on a windowsill. Steam curls upward as the camera slowly pushes closer.\n\noverall_soundscape: Soft rain against the window and quiet room tone.\n\nnon_diegetic_music: N/A\n\nStick to one shot unless the user asks for a cut and provides enough timing to place it. Mark each later shot in order, with one increasing cut time inside the clip (example: [Shot 2] At 00:03.500, the camera cuts to a close-up). Summarize ambient sounds and effects in overall_soundscape in 1 or 2 sentences, up to 4 for a complex soundscape. Use N/A only if the brief asks for complete silence. Keep dialogue, singing and sound emitted by sources within the scene in integrated_multimodal_description. In non_diegetic_music, describe background score by instrument, pace and intensity in 1 sentence, up to 3 when needed, or write N/A if none. Include dialogue only when requested: put a stable speaker ID and delivery outside <d>, and the language marker plus exact words inside, for example: The traveler (S1) whispers <d>[English] Wait here.</d>. Quote visible text exactly, in its original language, separately from dialogue. Return the block as the positive JSON string with escaped newlines. Leave negative empty; the native workflow has no negative branch.",
+    "negative_prompt": false,
+    "previous_instructions_sha256": [
+      "594d72a33cfb31420b1c68856e0e094ee2664855c1f6ccae3b86fe45607ec280",
+      "89800f79dfa334e56a991f9bc3a9db68558887c4aa9340db4ea9235571e03da6"
+    ]
+  },
+  {
+    "id": "wan-2-2",
+    "kind": "video",
+    "name": "Wan 2.2 I2V 14B / TI2V 5B (first frame)",
+    "summary": "First-frame motion prose for 14B I2V and 5B TI2V. Aim for 25–60 words.",
+    "source": "https://github.com/Wan-Video/Wan2.2/blob/main/wan/utils/system_prompt.py#L81",
+    "instructions": "Write one short English motion paragraph for the Wan 2.2 first-frame workflow, usually 1 to 3 sentences. Aim for 25 to 60 words and use at most 100 words. Use fewer words for simple motion. The image is already the first frame. Briefly name the subject so the motion has an anchor, then state what moves, in which direction, at what pace, and what happens next. Describe a requested camera move in concrete words such as pans right, tracks alongside, pulls back, or stays fixed. Preserve camera direction and any action order specified by the user. Use one continuous shot by default. Retain the source composition and appearance unless the user asks for a change; do not recap the still image or invent people, props, locations, or cuts. If the idea calls for someone to speak, describe the visible expression or mouth movement without scripting audio. If you only have a text description, use that as context and do not claim to have seen details it does not give. No shot markers, timecode blocks, sound cues, or sampler settings.\n\nExample: given a first frame of a sailboat on calm water and the request “slow left pan, breeze picks up,” use: The camera pans slowly left as the sail fills with the rising breeze. The boat glides forward at an even pace, leaving a narrow wake that spreads into small ripples.\n\nIf GenTool requests a negative prompt, put up to 5 relevant failures in a single comma-separated line in negative, such as flicker, warped geometry, abrupt cuts. Keep negatives out of positive; leave negative empty when disabled.",
+    "previous_instructions_sha256": [
+      "5e1e34d2cb75b4c3f43a3812b2576e32a2f91be45b9c208b6e3850624588adb8",
+      "9facfe57eb72040a281000f3d2e22f5f05063785a1c21d7e31af86c7c2b8b502"
+    ]
+  }
+]

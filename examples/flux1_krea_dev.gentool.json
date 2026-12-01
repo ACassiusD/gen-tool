@@ -1,0 +1,115 @@
+{
+  "name": "FLUX.1 Krea Dev",
+  "kind": "image",
+  "graph": {
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "flux_krea",
+        "images": [
+          "198",
+          0
+        ]
+      }
+    },
+    "63": {
+      "class_type": "DualCLIPLoader",
+      "inputs": {
+        "clip_name1": "clip_l.safetensors",
+        "clip_name2": "t5xxl_fp16.safetensors",
+        "type": "flux",
+        "device": "default"
+      }
+    },
+    "64": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "ae.safetensors"
+      }
+    },
+    "65": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "flux1-krea-dev_fp8_scaled.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "195": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "A candid street photograph of a small flower shop after rain, soft daylight, wet pavement, and muted colors.",
+        "clip": [
+          "63",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Positive prompt"
+      }
+    },
+    "196": {
+      "class_type": "EmptySD3LatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      }
+    },
+    "197": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 0,
+        "steps": 20,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "65",
+          0
+        ],
+        "positive": [
+          "195",
+          0
+        ],
+        "negative": [
+          "199",
+          0
+        ],
+        "latent_image": [
+          "196",
+          0
+        ]
+      }
+    },
+    "198": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "197",
+          0
+        ],
+        "vae": [
+          "64",
+          0
+        ]
+      }
+    },
+    "199": {
+      "class_type": "ConditioningZeroOut",
+      "inputs": {
+        "conditioning": [
+          "195",
+          0
+        ]
+      }
+    }
+  },
+  "bindings": {
+    "positive": "195.text",
+    "seed": "197.seed"
+  },
+  "output_node": "9",
+  "instructions": "Write one natural-language positive prompt. Describe the subject, setting, light, and framing with concrete visual details. Leave the negative prompt empty.",
+  "source": "https://github.com/Comfy-Org/workflow_templates/blob/main/templates/flux1_krea_dev.json"
+}
