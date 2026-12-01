@@ -9,9 +9,6 @@ build, cloud account, model download, or virtual machine is required by this app
 *Real GenTool interface with staged demo data. The landscape was generated separately
 for illustration; it is not a verified output from the selected ComfyUI workflow.*
 
-<details>
-<summary>See Pipeline Builder and Gallery</summary>
-
 Connect image, vision, text, and video steps in the Pipeline Builder:
 
 ![GenTool Pipeline Builder showing two vision descriptions combined for a video step](docs/screenshots/pipeline-builder.jpg)
@@ -19,8 +16,6 @@ Connect image, vision, text, and video steps in the Pipeline Builder:
 Browse saved creations and inspect their prompts, workflow, and seed:
 
 ![GenTool Gallery with an illustrative demo result and its details](docs/screenshots/gallery.jpg)
-
-</details>
 
 ## Start
 
