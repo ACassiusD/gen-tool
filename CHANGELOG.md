@@ -1,5 +1,136 @@
 # Changelog
 
+## 0.9.35
+
+- Pick a workflow’s aspect ratio and open the workflow folder from **Edit workflow**.
+- Browse for a separate LoRA folder and generate a ComfyUI startup option. Filter installed LoRAs by subfolder.
+- Skip unused LoRA loaders when editing a connected chain and allow adding a first LoRA when the workflow has one clear model source.
+
+## 0.9.34
+
+- Use a focused photo answer to refine the current description. Review and edit the proposed change before applying it.
+- Strengthen image prompt guidance for multi-person poses, spatial relationships, contact points, and details from reference descriptions.
+
+## 0.9.33
+
+- Compare an idea as written and with LLM help using the same ComfyUI workflow and seed.
+- Review your input beside the editable draft prompt before applying it.
+- Inspect each pipeline node’s inputs, their source, and its outputs from **View inputs**.
+
+## 0.9.32
+
+- Send a photo description directly to the Text to Image idea box.
+- Use **View inputs** to see the original request and each LLM and ComfyUI request, with image previews and optional request data.
+
+## 0.9.31
+
+- Simplify Describe & Recreate with a photo drop zone, a vision instructions menu, and optional notes. Open recreation controls and LLM settings in dialogs.
+- Ask a question about an uploaded, restored, or generated photo using the same vision model as Describe & Recreate.
+
+## 0.9.30
+
+- Pipeline results save the ComfyUI workflows they ran. Load setup can rerun those versions even after the originals are edited or removed from the workflow library.
+- Add a release checklist for real ComfyUI and LLM runs, and check all browser scripts in Windows and Linux CI.
+
+## 0.9.29
+
+- Retry a standard generation with the same seed and reuse descriptions and prompts already generated for that run.
+- Close the LLM stream when the next chunk arrives after a cancellation and skip the remaining generation steps.
+- Generate motion from the scene when a Pipeline Builder video node receives an image and description with no motion directions.
+
+## 0.9.28
+
+- Use **Check setup** in Workflows to see missing ComfyUI nodes and unavailable files in common model loaders before generation.
+- Check dependencies before queuing renders in Create, Compare, and Pipeline Builder, including any model and LoRA overrides for the run.
+
+## 0.9.27
+
+- Preview prompt messages with the current run’s inputs, discard drafts when the setup changes, and save presets independently from workflow settings.
+- Write motion from the generated first frame and the original brief in Text to Image to Video.
+- Reject invalid ComfyUI input mappings before queuing. Apply comparison seeds to standard seed fields detected in the workflow, including when no seed is mapped manually.
+
+## 0.9.26
+
+- Choose, preview, edit, and save LLM prompt presets at generation time. ComfyUI workflows are picked independently.
+- Use the typed idea as the exact ComfyUI prompt with one checkbox.
+- Send the Krea 2 expander as the LLM’s system instructions, with the rough idea as its own message.
+
+## 0.9.25
+
+- Simplify Revise to apply the requested changes to the saved description and use the complete updated description for the next revision.
+
+## 0.9.24
+
+- Rewrite rough image ideas with stronger ordering and detail preservation. Revise defaults to a complete final-scene prompt, with an edit-instruction format available per workflow.
+- Draft a motion prompt directly from a result, or choose from several motion ideas. Add an LTX image-to-video prompt preset.
+- Ask focused questions about an uploaded image and preserve unchanged details when rewriting prompts in Ask the LLM.
+- Select and permanently delete multiple results from Gallery.
+
+## 0.9.23
+
+- Edit and reuse an image description, specify details to keep, and add per-subject notes.
+- Send pose and depth references to compatible ComfyUI workflows in Describe & Recreate.
+- Paint an edit mask in Revise when the selected workflow has a mapped mask input.
+
+## 0.9.22
+
+- Stream Ask the LLM replies and open image-aware prompt advice from Results and Gallery.
+- Show Original prompt, User edit request, and New prompt for revised images. Load setup restores the exact edit prompt separately from the edit request.
+
+## 0.9.21
+
+- Organize Create around the workflow, prompt, and generation controls. Group advanced prompt settings and show negative-prompt controls where they apply.
+
+## 0.9.20
+
+- Choose a random, fixed, or workflow seed in Create, Describe & Recreate, and Revise. Standard ComfyUI seed inputs are detected automatically.
+- Open an editable copy of each saved ComfyUI workflow from the Workflows tab.
+- Ask Revise to state the requested change and explicitly preserve relevant details from the starting image.
+
+## 0.9.19
+
+- Show larger, uncropped image and video thumbnails in Gallery.
+- Send Ask the LLM and Remix requests through the chat endpoint and report empty replies clearly.
+- Cancel active generations from Create, Queue, or Pipeline Builder.
+
+## 0.9.18
+
+- Show a loading indicator while Edit workflow fetches model and LoRA settings.
+
+## 0.9.17
+
+- Combine the model picker and LoRA editor into one Edit workflow dialog.
+
+## 0.9.16
+
+- Add a per-run ComfyUI checkpoint and diffusion model picker beside Edit LoRAs. Record the submitted models in result metadata.
+
+## 0.9.15
+
+- Reduce the Image to Video form to the workflow, source image, motion, and a compact footer.
+- Place Edit LoRAs beside the selected workflow and show its saved stack when the ComfyUI catalog is offline.
+
+## 0.9.14
+
+- Simplify the Image to Video form with compact workflow and image controls, collapsed connections, and one Video options section.
+
+## 0.9.13
+
+- Open ComfyUI through a direct link and keep workflow download errors in the result dialog.
+
+## 0.9.12
+
+- Add a generation queue and a text-to-image workflow comparison with shared, individual, or random seeds.
+- Show submitted seeds and LoRA settings in results. Edit ordered LoRA stacks on supported ComfyUI workflows.
+- Add prompt reuse, chat, and remix tools. Smooth streaming and make animation instructions editable in the message preview.
+- Prioritize video in animation results and document the shared UI conventions.
+
+## 0.9.11
+
+- Enlarge Gallery previews and show video frames in thumbnails.
+- Record LLM profiles and ComfyUI workflow names in result metadata and show prompt word counts.
+- Animate from the saved image prompt and show the message sent to the video LLM.
+
 ## 0.9.10
 
 - Add a saved Pipeline Builder example that combines two vision descriptions and sends the resulting prompt and original image to Image to Image.

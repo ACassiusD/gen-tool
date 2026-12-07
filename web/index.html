@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GenTool · Local studio</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/app.js"></script><script defer src="/studio.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GenTool · Local studio</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/app.js"></script><script defer src="/studio.js"></script><script defer src="/workbench.js"></script></head>
 <body><header class="app-header"><div class="header-content">
   <a class="brand" href="/"><span aria-hidden="true">◈</span> GenTool</a>
-  <nav aria-label="Main navigation"><button data-tab="create" class="active" aria-current="page">Create</button><button data-tab="gallery">Gallery</button><button data-tab="workflows">Workflows</button><button data-tab="pipelines">Pipeline Builder</button><button data-tab="settings">Settings</button></nav>
+  <nav aria-label="Main navigation"><button data-tab="create" class="active" aria-current="page">Create</button><button data-tab="gallery">Gallery</button><button data-tab="compare">Compare</button><button data-tab="queue">Queue<span id="queueCount" hidden></span></button><button data-tab="workflows">Workflows</button><button data-tab="pipelines">Pipeline Builder</button><button data-tab="settings">Settings</button></nav>
 </div></header>
 <main><div id="notice" role="status" aria-live="polite" hidden></div>
-<section id="create" class="tab"><h1>Create</h1>
+<section id="create" class="tab"><div class="workspace-heading"><h1>Create</h1></div>
 <fieldset class="creation-modes">
   <legend class="visually-hidden">Creation mode</legend>
   <label><input type="radio" name="creationMode" value="image" checked><span>Text to image</span></label>
@@ -14,7 +14,7 @@
   <label><input type="radio" name="creationMode" value="describe"><span>Describe &amp; Recreate</span></label>
 </fieldset>
 <details class="setup" id="setupChecklist">
-  <summary class="setup-heading"><strong>Setup</strong><span id="setupSummary" role="status">Checking setup…</span></summary>
+  <summary class="setup-heading"><strong id="setupLabel">Setup</strong><span id="setupSummary" role="status">Checking setup…</span></summary>
   <ul>
     <li><div><strong>ComfyUI</strong><span class="setup-status" id="comfyStatus">Checking…</span><p id="comfyHelp">Required to generate media.</p></div><button class="secondary" data-setup-tab="settings" id="fixComfy" hidden>ComfyUI settings</button></li>
     <li><div><strong>ComfyUI image workflow</strong><span class="setup-status" id="imageStatus">Checking…</span><p id="imageHelp"></p></div><button class="secondary" id="fixImage" hidden>Add image workflow</button></li>
@@ -26,98 +26,160 @@
 </details>
 <div class="studio"><div class="panel create-panel">
   <div id="describeForm" hidden>
-    <section class="form-section" aria-labelledby="describeTitle">
-    <h2 id="describeTitle">Describe the original</h2>
-    <label class="upload">Image to describe<input id="describeImage" type="file" accept="image/png,image/jpeg,image/webp"><span class="hint">PNG, JPEG, or WebP, up to 10 MB.</span></label>
-    <img id="describePreview" class="reference-preview" alt="Image to describe" hidden>
-    <div id="describeModels"></div>
-    <label class="check realism-choice"><input id="realisticDescription" type="checkbox" aria-describedby="realismHelp"> Describe as a real-world scene</label>
-    <p id="realismHelp" class="hint">Keep the pose and setting. Turn fantasy character features into plausible costumes or props.</p>
-    <details id="describeInstructions" class="creation-options">
-      <summary>Prompt sent to the vision model</summary>
-      <pre id="describePromptText" class="prompt-preview" tabindex="0"></pre>
-      <button class="secondary" data-llm-editor="describe">Edit description prompt</button>
-    </details>
-    <button id="generateDescription" class="secondary">Generate description</button>
-    <div id="descriptionResult" hidden>
-      <label>Image description<textarea id="imageDescription" rows="7" readonly></textarea></label>
-      <button id="copyDescription" class="secondary">Copy description</button>
+    <label id="describeDrop" class="reference-upload">
+      <input class="visually-hidden" id="describeImage" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose photo" aria-describedby="describeFileName">
+      <img id="describePreview" class="describe-photo" alt="Selected photo" hidden>
+      <span class="reference-upload-copy"><strong id="describeUploadTitle">Drop a photo here</strong><span id="describeFileName" class="hint">PNG, JPEG, or WebP · Up to 10 MB</span></span>
+      <span id="describeUploadAction" class="reference-upload-action">Choose photo</span>
+    </label>
+    <div class="describe-instructions">
+      <label>Instructions for the vision model<select id="describeStyle"><option value="detailed">Describe the scene in detail</option><option value="realistic">Describe it as a real-world scene</option></select></label>
+      <button type="button" class="llm-editor-link" data-llm-editor="describe">View / edit instructions</button>
     </div>
-    </section>
-    <section class="form-section recreate-controls" aria-labelledby="recreateTitle">
-      <h2 id="recreateTitle">Recreate the image</h2>
-      <label>Recreation method<select id="recreateMethod" aria-describedby="recreateMethodHelp"><option value="text">Text to image</option><option value="reference">Image to image</option></select><span class="hint" id="recreateMethodHelp"></span></label>
-      <div id="recreateWorkflowSlot"></div>
-      <label id="recreateReferenceSlot" hidden>ComfyUI image-to-image workflow<select id="recreateReferenceWorkflow"></select></label>
-      <button id="addRecreateWorkflow" class="secondary" hidden>Add image workflow</button>
-      <details class="compact-options" id="recreateOptions">
-        <summary>Recreation options</summary>
-        <button class="llm-editor-link" data-llm-editor="recreate">View / edit recreation prompt</button>
-        <label id="recreateSeedField" hidden>Seed <span class="muted">optional</span><input id="recreateSeed" type="number" min="0" max="4294967295" placeholder="Random"></label>
-      </details>
-      <div class="form-actions"><button id="recreateImage" class="primary">Recreate image</button></div>
-    </section>
+    <label class="describe-notes">Extra notes for the vision model <span class="muted">optional</span><textarea id="describeNotes" rows="2" maxlength="4000" placeholder="e.g. Pay extra attention to the hands and what each person is holding"></textarea></label>
+    <div class="describe-actions">
+      <button type="button" id="openDescribeModels" class="llm-editor-link">LLM settings</button>
+      <button type="button" id="askUploadedImage" class="secondary" hidden>Ask about this photo</button>
+      <button type="button" id="generateDescription" class="primary">Generate description</button>
+    </div>
     <div id="descriptionProgress" class="progress-wrap" hidden>
       <div class="progress-bar stage-bar" aria-hidden="true"><span style="width:100%"></span></div>
       <p id="descriptionStatus" class="hint" role="status"></p>
     </div>
+    <div id="descriptionResult" hidden>
+      <label>Image description<textarea id="imageDescription" rows="7"></textarea></label>
+      <div class="row">
+        <button type="button" id="sendDescription" class="secondary">Send to Text to Image</button>
+        <button type="button" id="copyDescription" class="llm-editor-link">Copy description</button>
+        <button type="button" id="descriptionInputs" class="llm-editor-link" hidden>View inputs</button>
+      </div>
+    </div>
+    <button type="button" id="openRecreation" class="secondary" hidden>Recreate image…</button>
+    <dialog id="describeModelDialog" class="llm-editor" aria-labelledby="describeModelTitle">
+      <div class="editor-header"><h2 id="describeModelTitle">Describe &amp; Recreate LLM settings</h2><button type="button" id="closeDescribeModels" class="secondary">Close</button></div>
+      <p class="hint">Photo questions use the same vision model as photo descriptions.</p>
+      <div id="describeModels"></div>
+    </dialog>
+    <dialog id="recreateDialog" class="llm-editor" aria-labelledby="recreateTitle">
+      <div class="editor-header"><h2 id="recreateTitle">Recreate image</h2><button type="button" id="closeRecreation" class="secondary">Close</button></div>
+      <p id="recreateDescriptionHelp" class="hint"></p>
+      <button type="button" id="writeDescription" class="llm-editor-link">Write description myself</button>
+      <label>Recreation method<select id="recreateMethod" aria-describedby="recreateMethodHelp"><option value="text">Text to image</option><option value="reference">Image to image</option></select><span class="hint" id="recreateMethodHelp"></span></label>
+      <div id="recreateWorkflowSlot"></div>
+      <label id="recreateReferenceSlot" hidden>ComfyUI image-to-image workflow<select id="recreateReferenceWorkflow"></select></label>
+      <button id="addRecreateWorkflow" class="secondary" hidden>Add image workflow</button>
+      <div id="recreateWorkflowTools" class="selected-workflow-tools"></div>
+      <div id="recreatePromptPreset" class="run-preset" data-prompt-picker="image"></div>
+      <details class="compact-options" id="recreateOptions">
+        <summary>More recreation options</summary>
+      <label class="check"><input id="recreateExact" type="checkbox"> Use exact description (skip LLM)</label>
+      <label>Details to keep <span class="muted">optional</span><textarea id="recreateMustKeep" rows="2" maxlength="2000" placeholder="e.g. Keep both subjects and the red scarf"></textarea></label>
+      <div id="recreateGuides" hidden>
+        <label id="poseGuide">Pose reference<select id="poseMode"><option value="">Use workflow setting</option><option value="original">Use original image</option><option value="upload">Choose a different image</option></select></label>
+        <label id="poseGuideUpload" hidden>Pose image<input id="poseInput" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <img id="poseGuidePreview" class="reference-preview" alt="Pose reference input" hidden>
+        <label id="depthGuide">Scene depth<select id="depthMode"><option value="">Use workflow setting</option><option value="original">Use original image</option><option value="upload">Choose a different image</option></select></label>
+        <label id="depthGuideUpload" hidden>Depth reference image<input id="depthInput" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <img id="depthGuidePreview" class="reference-preview" alt="Depth reference input" hidden>
+        <p class="hint">Choose an image that matches the pose or depth input expected by your ComfyUI workflow.</p>
+      </div>
+        <p class="hint" id="guideSetupHelp">To use pose or depth guidance, map the reference inputs under Advanced settings in Workflows.</p>
+        <div id="recreateSubjects" class="subject-controls"></div>
+        <div id="recreateSeedField" class="seed-settings" hidden></div>
+      </details>
+      <p id="recreateStatus" class="hint" role="status"></p>
+      <div class="form-actions"><button id="recreateImage" class="primary">Recreate image</button></div>
+    </dialog>
   </div>
   <div id="standardCreateForm">
+  <div class="create-workflows">
   <div class="row workflow-selectors" role="group" aria-label="ComfyUI workflows">
-    <div id="standardImageWorkflowSlot" class="workflow-picker"><label id="imageWorkflowField">ComfyUI image workflow<select id="imageWorkflow" aria-describedby="imagePromptStyle"></select><span class="hint" id="imagePromptStyle"></span></label><button id="addImageWorkflow" class="secondary" hidden>Add image workflow</button></div>
+    <div id="standardImageWorkflowSlot" class="workflow-picker"><label id="imageWorkflowField">ComfyUI image workflow<select id="imageWorkflow"></select></label><button id="addImageWorkflow" class="secondary" hidden>Add image workflow</button></div>
     <div id="videoWorkflowField" class="workflow-picker" hidden>
-      <label id="videoWorkflowPicker">ComfyUI video workflow<select id="videoWorkflow" aria-describedby="videoPromptStyle"></select><span class="hint" id="videoPromptStyle"></span></label>
-      <div id="videoWorkflowEmpty" hidden>
-        <button class="secondary" id="addVideoWorkflow" aria-describedby="videoWorkflowEmptyHelp">Add video workflow</button>
-        <span class="hint" id="videoWorkflowEmptyHelp">Import a ComfyUI image-to-video workflow.</span>
+      <label id="videoWorkflowPicker">Video workflow<select id="videoWorkflow"></select></label>
+      <div id="videoWorkflowEmpty" class="workflow-empty-row" hidden>
+        <strong>Video workflow</strong>
+        <button class="secondary" id="addVideoWorkflow">Import workflow</button>
       </div>
     </div>
   </div>
-  <details class="workflow-picker-help">
+  <div id="selectedWorkflowTools" class="selected-workflow-tools"><button type="button" id="editRunWorkflow" class="secondary" hidden>Edit workflow</button></div>
+  <details class="workflow-picker-help" id="createWorkflowHelp">
     <summary>How do I get a workflow?</summary>
     <p class="hint" id="workflowPickerHelp">In ComfyUI, choose <strong>File → Export (API)</strong>. Then import the JSON in <strong>Workflows</strong>. Enable Dev Mode in ComfyUI if the export option is missing.</p>
     <button class="secondary" id="openWorkflows">Go to Workflows</button>
   </details>
+  </div>
   <div id="referenceField" hidden>
-    <label class="upload" id="referenceUpload">Starting image<input id="referenceImage" type="file" accept="image/png,image/jpeg,image/webp"><span class="hint">PNG, JPEG, or WebP, up to 10 MB.</span></label>
+    <label class="reference-upload" id="referenceUpload">
+      <span class="reference-upload-copy"><strong>Starting image</strong><span class="hint" id="referenceFileName">PNG, JPEG, or WebP · Up to 10 MB</span></span>
+      <input class="visually-hidden" id="referenceImage" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose starting image" aria-describedby="referenceFileName">
+      <span class="secondary reference-upload-action" aria-hidden="true">Choose image</span>
+    </label>
     <div class="row" id="referenceFromResult" hidden><strong>Using an image from Results</strong><button class="secondary" id="clearResultReference">Use a different image</button></div>
     <img id="referencePreview" class="reference-preview" alt="Starting image preview" hidden>
   </div>
   <div id="ideaField">
+    <div id="animationPromptChoice" class="row" hidden>
+      <button type="button" id="writeMyMotion" class="secondary">Write my own motion</button>
+      <button type="button" id="useOriginalPrompt" class="secondary">Create video prompt from image</button>
+      <button type="button" id="pickMotionIdea" class="llm-editor-link">Suggest motion ideas</button>
+      <button type="button" id="previewAnimationMessage" class="llm-editor-link" hidden>View message to LLM</button>
+    </div>
+    <p id="originalPromptActive" class="hint" role="status" hidden>Using the saved image prompt to write motion.</p>
+    <div id="ideaDirection">
     <label for="idea" id="ideaLabel">Your idea</label>
     <textarea id="idea" rows="4" aria-describedby="ideaHelp"></textarea>
     <p class="hint" id="ideaHelp"></p>
+    </div>
   </div>
   <div id="manualPromptField" hidden>
     <label for="positive" id="positiveLabel">Model prompt</label>
     <textarea id="positive" rows="4" aria-describedby="promptHelp"></textarea>
+    <p id="positiveWordCount" class="hint prompt-word-count"></p>
     <p class="hint" id="promptHelp"></p>
   </div>
-  <div class="prompt-tools">
-    <label class="check"><input id="manualPrompt" type="checkbox"> Enter the model prompt myself</label>
-    <button class="llm-editor-link" data-llm-editor="create">View / edit LLM instructions</button>
-  </div>
-  <div id="createModels"></div>
-  <details class="compact-options"><summary id="promptOptionsLabel">Prompt options</summary>
-    <p class="hint" id="temporaryInstructionsHelp">These notes apply to this run. Save reusable instructions in Workflows.</p>
-    <label id="imageInstructionsField">How should the AI write the image prompt this time?<textarea id="imageInstructions" rows="2" aria-describedby="temporaryInstructionsHelp" placeholder="Example: Write one natural sentence. Include subject, lighting, and framing."></textarea></label>
-    <label id="videoInstructionsField" hidden>How should the AI write the video prompt this time?<textarea id="videoInstructions" rows="2" aria-describedby="temporaryInstructionsHelp" placeholder="Example: Describe camera and subject movement in one short paragraph."></textarea></label>
-    <label class="check"><input id="useNegative" type="checkbox" checked> Ask the LLM for a negative prompt</label>
-    <label>Negative prompt <span class="muted">optional</span><textarea id="negative" rows="2"></textarea></label>
-    <div id="seedControl" hidden>
-      <label for="seed">Seed <span class="muted">optional</span></label>
-      <input id="seed" type="number" min="0" max="4294967295" placeholder="Random" aria-describedby="seedHelp">
-      <p class="hint" id="seedHelp">Reuse a seed with the same prompt and settings to help reproduce a result.</p>
+  <div class="prompt-tools" id="createPromptTools">
+    <label class="check" id="manualPromptChoice"><input id="manualPrompt" type="checkbox"> <span id="manualPromptLabel">Use exact prompt (skip LLM)</span></label>
+    <div class="prompt-tools-actions">
+      <button type="button" id="askPrompt" class="llm-editor-link">Ask the LLM</button>
+      <button type="button" id="writePrompts" class="secondary">Draft prompt</button>
     </div>
-    <button id="writePrompts" class="secondary">Write prompt with LLM</button>
+  </div>
+  <div id="createImagePromptPreset" class="run-preset" data-prompt-picker="image"></div>
+  <div id="createVideoPromptPreset" class="run-preset" data-prompt-picker="video"></div>
+  <p id="kreaCheckpointNotice" class="hint" role="status" hidden></p>
+  <div class="create-end">
+  <details class="compact-options" id="createOptions"><summary>Prompt settings</summary>
+    <div class="create-prompt-settings">
+      <section class="create-settings-group" id="createLlmSettings" aria-labelledby="createLlmHeading">
+        <div class="create-settings-heading">
+          <h2 id="createLlmHeading">Writing the prompt</h2>
+        </div>
+        <div id="createModels"></div>
+        <input id="imageInstructions" type="hidden">
+        <div id="createSubjects" class="subject-controls"></div>
+        <input id="videoInstructions" type="hidden">
+      </section>
+      <section class="create-settings-group" id="createNegativeSettings" aria-labelledby="createNegativeHeading">
+        <h2 id="createNegativeHeading">Negative prompt</h2>
+        <label class="check" id="generateNegativeField"><input id="useNegative" type="checkbox" checked> Let the LLM write a negative prompt</label>
+        <label id="manualNegativeField">What should the model avoid?<textarea id="negative" rows="2"></textarea></label>
+      </section>
+    </div>
   </details>
-  <div class="form-actions"><button id="generate" class="primary">Generate image</button></div>
+  <div class="form-actions"><div id="seedControl" class="seed-settings" hidden></div><button id="generate" class="primary">Generate image</button></div>
+  </div>
   </div>
 </div>
 <section class="output" aria-labelledby="creationsHeading">
   <div class="results-header"><h2 id="creationsHeading">Results</h2><button id="openImagesFolder" class="secondary" title="Open GenTool’s local image copies">Open images folder</button></div>
   <div id="generationProgressWrap" class="progress-wrap" hidden>
-    <p id="generationProgress" class="hint" role="status"></p>
+    <div class="generation-progress-header">
+      <p id="generationProgress" class="hint" role="status"></p>
+      <button type="button" id="generationInputs" class="secondary small">View inputs</button>
+      <button type="button" id="cancelGeneration" class="secondary small">Cancel generation</button>
+    </div>
     <div class="progress-bar stage-bar" aria-hidden="true"><span id="generationProgressFill"></span></div>
     <pre id="generationDraft" class="llm-draft" hidden></pre>
   </div>
@@ -129,18 +191,32 @@
     <p class="hint" id="editWorkflowHelp" hidden>An edit workflow takes your existing image and a description of what to change.</p>
     <button id="addEditWorkflow" class="secondary" hidden>Add an edit workflow</button>
     <label for="revisionFeedback">What should change?</label>
-    <textarea id="revisionFeedback" rows="3" placeholder="e.g. Move the subject to the left and make the colors warmer"></textarea>
-    <label class="check"><input type="checkbox" id="manualRevision"> Send these words directly to the edit model</label>
-    <div id="revisionModels"></div>
-    <label id="revisionSeedField" hidden>Seed <span class="muted">optional</span><input id="revisionSeed" type="number" min="0" max="4294967295" placeholder="Random"></label>
-    <button class="llm-editor-link" data-llm-editor="edit">View / edit LLM instructions</button>
+    <textarea id="revisionFeedback" rows="3" aria-describedby="revisionFeedbackHelp" placeholder="e.g. Move the subject to the left and make the colors warmer"></textarea>
+    <p class="hint" id="revisionFeedbackHelp">GenTool applies these changes to the saved description.</p>
+    <div id="revisionMaskTools" class="row" hidden>
+      <button type="button" id="drawRevisionMask" class="secondary">Paint edit area</button>
+      <span id="revisionMaskStatus" class="hint" role="status"></span>
+      <button type="button" id="clearRevisionMask" class="llm-editor-link" hidden>Remove mask</button>
+    </div>
+    <details class="compact-options" id="revisionOptions">
+      <summary>Prompt options</summary>
+      <label class="check"><input type="checkbox" id="manualRevision"> Use an exact edit prompt</label>
+      <label id="revisionPromptField" hidden>Edit prompt<textarea id="revisionModelPrompt" rows="3"></textarea></label>
+      <div id="revisionModels"></div>
+      <button class="llm-editor-link" data-llm-editor="edit">View / edit LLM instructions</button>
+    </details>
+    <div id="revisionSeedField" class="seed-settings" hidden></div>
     <p class="hint">GenTool makes a new result from this image. You can revise either version again.</p>
     <button id="generateRevision" class="primary">Generate revision</button>
   </section>
   <div id="jobs"><p class="results-empty">Your images and videos will appear here.</p></div>
 </section></div></section>
 <section id="gallery" class="tab" hidden>
-  <div class="workspace-heading"><h1>Gallery</h1><button id="galleryFolder" class="secondary">Open images folder</button></div>
+  <div class="workspace-heading"><h1>Gallery</h1><div class="row">
+    <button id="gallerySelectResults" class="secondary" aria-pressed="false">Select results</button>
+    <button id="galleryDeleteSelected" class="danger" hidden>Delete selected</button>
+    <button id="galleryFolder" class="secondary">Open images folder</button>
+  </div></div>
   <div class="gallery-toolbar">
     <label class="gallery-search">Search results<input id="gallerySearch" type="search" placeholder="Search prompts, workflow names, or filenames"></label>
     <label>Media<select id="galleryMedia"><option value="all">Images and videos</option><option value="image">Images</option><option value="video">Videos</option></select></label>
@@ -148,12 +224,41 @@
     <label>Sort<select id="gallerySort"><option value="new">Newest first</option><option value="old">Oldest first</option></select></label>
   </div>
   <div class="gallery-layout">
-    <div><p id="galleryCount" class="hint" role="status"></p><div id="galleryGrid" class="gallery-grid"></div><button id="galleryMore" class="secondary" hidden>Show more</button></div>
     <aside id="galleryInfo" class="panel gallery-info" aria-label="Result details" hidden></aside>
+    <div><p id="galleryCount" class="hint" role="status"></p><div id="galleryGrid" class="gallery-grid"></div><button id="galleryMore" class="secondary" hidden>Show more</button></div>
   </div>
+</section>
+<section id="compare" class="tab" hidden>
+  <div class="workspace-heading"><h1>Compare</h1></div>
+  <form id="compareForm" class="panel compare-form">
+    <label>Compare<select id="compareType"><option value="workflow">Different workflows</option><option value="prompt">As written vs. with LLM help</option></select></label>
+    <label>Image idea<textarea id="compareIdea" rows="3" required></textarea></label>
+    <label class="check"><input id="compareExactPrompt" type="checkbox"> Use the same prompt as written for every workflow</label>
+    <label id="comparePromptWorkflowField" hidden>ComfyUI image workflow<select id="comparePromptWorkflow"></select></label>
+    <div class="run-preset" id="comparePromptPreset" data-prompt-picker="image"></div>
+    <div class="row">
+      <label>Seed mode<select id="compareSeedMode"><option value="shared">Same seed for all</option><option value="random">Random seed for each</option><option value="individual">Set each seed</option></select></label>
+      <label id="compareSharedSeedField">Shared seed<input id="compareSharedSeed" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" value="42"></label>
+    </div>
+    <div id="compareRows"></div>
+    <p id="comparePromptHelp" class="hint" hidden>Both images use the same workflow and seed. Leave the seed blank to pick one automatically.</p>
+    <div class="row"><button type="button" id="compareAdd" class="secondary">Add workflow</button><button type="submit" id="compareSubmit" class="primary">Queue comparison</button></div>
+  </form>
+  <div class="workspace-heading"><h2>Comparison results</h2><label class="compare-history">Run<select id="compareHistory"></select></label></div>
+  <div id="compareResults" class="compare-results"></div>
+</section>
+<section id="queue" class="tab" hidden>
+  <div class="workspace-heading"><h1>Generation queue</h1></div>
+  <p class="hint">GenTool runs one generation at a time. Waiting jobs run in the order you add them.</p>
+  <div id="queueResults" class="queue-list"></div>
 </section>
 <section id="pipelines" class="tab pipeline-page" hidden>
   <div class="workspace-heading"><div><h1>Pipeline Builder <span class="beta-label">Beta</span></h1><p class="hint">Connect GenTool steps, configure their workflows, and run them together.</p></div><button id="runPipeline" class="primary" disabled>Run pipeline</button></div>
+  <details class="compact-options">
+    <summary>Prompt presets for this run</summary>
+    <div class="run-preset" data-prompt-picker="image"></div>
+    <div class="run-preset" data-prompt-picker="video"></div>
+  </details>
   <div class="pipeline-library">
     <label>Saved pipelines<select id="savedPipeline"><option value="">Choose a saved pipeline</option></select></label>
     <label>Pipeline name<input id="pipelineName" value="New pipeline" maxlength="100"></label>
@@ -186,7 +291,11 @@
   </div>
   <section id="pipelineRunStatus" class="panel pipeline-run-status" aria-labelledby="pipelineRunTitle" hidden>
     <div class="workspace-heading"><h2 id="pipelineRunTitle">Pipeline run</h2><button id="pipelineViewResults" class="secondary" hidden>View in Gallery</button></div>
-    <p id="pipelineRunMessage" role="status"></p>
+    <div class="generation-progress-header">
+      <p id="pipelineRunMessage" role="status"></p>
+      <button type="button" id="pipelineRunInputs" class="secondary small">View inputs</button>
+      <button type="button" id="cancelPipelineRun" class="secondary small" hidden>Cancel generation</button>
+    </div>
     <div id="pipelineRunBar" class="progress-bar stage-bar" aria-hidden="true"><span></span></div>
     <pre id="pipelineLiveText" class="llm-draft" hidden></pre>
     <div id="pipelineRunOutputs"></div>
@@ -195,6 +304,7 @@
 <section id="workflows" class="tab workflow-page" hidden>
   <div class="workflow-page-header">
     <h1>Workflows</h1>
+    <button id="openWorkflowsFolder" class="secondary" title="Open copies of saved workflows. Use Replace file to bring edits back into GenTool.">Open workflows folder</button>
     <div id="workflowLibrary" class="workflow-toolbar" hidden>
       <select id="savedWorkflow" aria-label="Saved workflows"></select>
       <button id="newWorkflow" class="secondary">New workflow</button>
@@ -221,22 +331,7 @@
       <div id="bindings"></div>
       </div>
     </section>
-    <section id="workflowFields" class="workflow-instructions" aria-labelledby="workflowInstructionsLabel" hidden>
-      <div class="workflow-instructions-header">
-        <div>
-          <h2 id="workflowInstructionsLabel">Image prompt instructions</h2>
-          <p id="workflowInstructionsHelp" class="hint">Tell the AI how to write prompts for this model. These rules are saved with the workflow.</p>
-        </div>
-        <label>Prompt preset<select id="promptPreset" aria-describedby="promptPresetHelp"></select></label>
-      </div>
-      <p id="promptPresetHelp" class="workflow-screen-reader" hidden></p>
-      <textarea id="workflowInstructions" rows="6" aria-labelledby="workflowInstructionsLabel" aria-describedby="workflowInstructionsHelp"></textarea>
-      <div class="workflow-instructions-tools">
-        <button id="openPromptPreset" class="llm-editor-link">Save as preset</button>
-        <a id="promptPresetSource" target="_blank" rel="noopener noreferrer" hidden>Model guide ↗</a>
-        <button id="undoPromptPreset" class="secondary" hidden>Undo preset change</button>
-      </div>
-      <p class="hint" id="promptPresetStatus" role="status" hidden></p>
+    <section id="workflowFields" class="workflow-instructions" hidden>
       <div id="workflowModels"></div>
     </section>
     <details id="workflowOptional" class="workflow-advanced">
@@ -249,6 +344,7 @@
       <div class="row"><button id="inspectWorkflow" class="secondary">Load fields from JSON</button><button id="exportWorkflow" class="secondary" hidden>Export workflow</button><button id="deleteWorkflow" class="danger" hidden>Delete workflow</button></div>
     </details>
     <div id="workflowActions" class="workflow-actions" hidden>
+      <button id="checkWorkflow" type="button" class="secondary">Check setup</button>
       <button id="saveWorkflow" class="primary">Save &amp; open Create</button>
     </div>
   </div>
@@ -271,7 +367,8 @@
       </details>
       <details class="compact-options">
         <summary>Model files and storage</summary>
-        <p class="hint">Put checkpoints in ComfyUI/models/checkpoints and LoRAs in ComfyUI/models/loras, or set paths in extra_model_paths.yaml. Select your files in ComfyUI before exporting a workflow.</p>
+        <p class="hint">ComfyUI reads models from its models folder. Use a separate LoRA folder if you keep your files elsewhere.</p>
+        <button id="settingsLoraFolder" class="secondary" type="button">Set LoRA folder</button>
         <p class="hint">GenTool saves settings and job records in ~/.gentool. ComfyUI writes generated media to its output folder.</p>
       </details>
     </section>
@@ -359,12 +456,6 @@
   <input id="pipelineFile" type="file" accept=".json,application/json" hidden>
   <p id="fileImportStatus" class="hint" role="status"></p>
 </dialog>
-<dialog id="promptPresetDialog" class="llm-editor setup-dialog" aria-labelledby="promptPresetTitle">
-  <div class="editor-header"><h2 id="promptPresetTitle">Save prompt preset</h2><form method="dialog"><button class="secondary">Cancel</button></form></div>
-  <label>Preset name<input id="promptPresetName" maxlength="80" placeholder="e.g. My anime prompts" autofocus></label>
-  <div class="editor-actions"><button id="savePromptPreset" class="primary">Save preset</button></div>
-  <p id="promptPresetDialogStatus" class="hint" role="status"></p>
-</dialog>
 <dialog id="lightbox" class="lightbox" aria-label="Media viewer">
   <img id="lightboxImage" alt="Generated image" hidden>
   <video id="lightboxVideo" controls hidden></video>
@@ -385,6 +476,25 @@
   </div>
   <p id="llmEditorStatus" class="hint" role="status"></p>
   <label id="llmPreviewField" hidden>Message to the LLM<pre id="llmPreview" tabindex="0"></pre></label>
+</dialog>
+<dialog id="loraFolderDialog" class="llm-editor setup-dialog" aria-labelledby="loraFolderTitle">
+  <div class="editor-header">
+    <h2 id="loraFolderTitle">LoRA folder</h2>
+    <form method="dialog"><button class="secondary">Close</button></form>
+  </div>
+  <form id="loraFolderForm">
+    <label>Folder containing your LoRAs<input id="comfyLoraPath" type="text" placeholder="Full folder path" required></label>
+    <div class="row">
+      <button id="browseLoraFolder" class="secondary" type="button">Browse folders</button>
+      <button id="saveLoraFolder" class="primary" type="submit">Save folder</button>
+    </div>
+  </form>
+  <div id="loraLaunchSettings" hidden>
+    <p class="hint">Add this option to your usual ComfyUI startup command, then restart ComfyUI. Keep the option on future starts.</p>
+    <label>ComfyUI startup option<input id="loraLaunchArg" type="text" readonly></label>
+    <button id="copyLoraLaunchArg" type="button" class="secondary">Copy startup option</button>
+  </div>
+  <p id="loraFolderStatus" class="hint" role="status"></p>
 </dialog>
 <dialog id="resultDialog" class="llm-editor result-dialog" aria-labelledby="resultDialogTitle">
   <div class="editor-header"><h2 id="resultDialogTitle"></h2><button id="closeResultDialog" class="secondary">Close</button></div>

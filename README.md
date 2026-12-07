@@ -55,22 +55,16 @@ prompt automatically in the chained mode.
    For a typical graph these are the text inputs on CLIPTextEncode and the seed
    on KSampler. If your graph routes text through a primitive node, map that
    primitive’s value instead. Connected inputs cannot be replaced directly.
-4. Under **Image prompt instructions**, add any rules for the
-   model used by this workflow. Video and edit workflows have their own boxes.
-   This can be natural sentences, comma-separated tags, LoRA trigger words, or
-   preferred motion cues. GenTool applies them each time the LLM writes a prompt
-   for this workflow.
-   Pick **General**, choose your model’s prompt preset, or select **Write my
-   own rules**. To reuse custom rules, open **Save as preset**,
-   enter a name, and save it. Click **Save & open Create** to apply
-   the prompt style to that workflow. Create shows the saved style below each
-   workflow picker. These rules guide the LLM. The model itself is selected in
-   ComfyUI.
-5. In **Create**, pick **Text to image** and your workflow. Enter one idea and
-   let the LLM write the prompt when you generate. Select **Enter the model
-   prompt myself** to send your exact text instead. Use
-   **LLM and prompt options → Write image prompt with LLM** if you want to
-   review it before generating.
+   Use **Check setup** to spot missing ComfyUI nodes and files used by common
+   model loaders before you generate. GenTool checks again when you queue a run.
+4. Click **Save & open Create**. In **Create**, enter your rough idea and choose
+   an **Image prompt preset** or **Video prompt preset**. A preset controls
+   what GenTool asks the LLM to write. The workflow controls which image or
+   video model ComfyUI runs.
+5. Click **View / edit** to read the instructions, preview the full message,
+   use edits for this run, or save a new named version. Click **Generate** to
+   write the final prompt and render, or **Draft prompt** to review your input
+   beside the editable draft. **Use exact prompt (skip LLM)** sends your text straight to ComfyUI.
 
 Each built-in preset includes the expected prompt format, a length target, and
 a worked example for your local LLM. [Krea 2](https://github.com/krea-ai/krea-2/blob/main/docs/expansion.txt)
@@ -91,21 +85,57 @@ Use **Export preset** to share mappings, instructions, and graph together.
 
 ## Describe or recreate an image
 
-In **Create → Describe & Recreate**, upload a PNG, JPEG, or WebP up to 10 MB.
-Use **Generate Description** to read or copy a description. Use **Recreate
-Image** to describe the upload, then use that description as the idea for the
-same workflow and LLM prompt-writing step as **Text to Image**. Turn on
-**Describe as a real-world scene** to translate fantasy features into plausible
-clothing, makeup, or props. GenTool remembers that choice in your browser.
+In **Create → Describe & Recreate**, drop or choose a PNG, JPEG, or WebP up to 10 MB.
+Select the vision instructions, add optional notes about what to look for, and
+click **Generate description**. **View / edit instructions** shows the full
+message sent with the photo. **Describe it as a real-world scene** translates
+fantasy features into plausible clothing, makeup, or props.
+Use **Send to Text to Image** to put the current description into the idea box.
+
+Click **Ask about this photo** on an upload or generated image to send a question
+and the photo to the same vision model used for descriptions. The model is set
+once in **LLM settings** on Describe & Recreate.
+For an uploaded or restored source photo, choose **Use in description** on an
+answer to review a focused update alongside your current description. Edit the
+proposed wording before applying it. You can then recreate the image or send
+the description to Text to Image.
+
+**Recreate image…** opens the ComfyUI workflow and rendering options. Edit the
+description first if you want to reuse your text without asking the vision model
+again. **More recreation options** contains the seed, pose and depth references,
+and details to keep when writing the image prompt.
 Results show the source and recreation side by side, with separate tabs for the
 description and the generated image prompt. Those tabs are available as soon as
-their text is ready, including while ComfyUI renders. Open **Prompt sent to the
-vision model** in Describe & Recreate to read or edit the instructions.
+their text is ready, including while ComfyUI renders.
+
+**View inputs** in Results, Gallery, Pipeline Builder, or the live progress row
+shows your original input and the requests from each generation step. Inspect the
+actual prompt messages, attached images, and bound ComfyUI values. Open **Request
+data** for the full settings and graph. Image previews replace encoded image data
+in the viewer. Older jobs may have only a partial record.
+For pipeline runs, select a node under **Pipeline steps** to see what it received
+from other nodes and what it produced.
+
+In **Compare**, choose **As written vs. with LLM help** to render the original
+idea and the LLM-written prompt with the same workflow and seed. Leave the seed
+blank to pick a shared seed automatically.
 
 Use **Text to image** for a fresh interpretation of the scene. Use **Image to
 image** to pass both the description-based prompt and the source image into a
 ComfyUI image-to-image workflow. Add it in Workflows as **Image to image** and
 map its prompt and starting image inputs.
+
+For pose or depth guidance, open the workflow’s **Advanced settings** and map
+**Pose reference image** or **Depth reference image** to a separate image
+loader. In Describe & Recreate, choose the original image or a second reference.
+The ComfyUI graph determines whether that input expects a photo to process or
+a prepared pose or depth map. GenTool previews the selected reference.
+
+To paint a mask in **Revise**, map **Edit mask image** on an Image to Image
+workflow. Connect the separate mask image loader’s IMAGE output to
+**Convert Image to Mask** with the red channel selected, then pass that mask
+to your inpainting workflow. White is the area to edit. Composite the result
+over the original with the same mask if you need to preserve the pixels outside it.
 
 This mode requires a vision-capable LLM, such as KoboldCpp with the model’s
 multimodal projector loaded. GenTool preserves the upload for detail. KoboldCpp
@@ -153,12 +183,12 @@ in the gallery; other saved formats get download links.
 
 To revise an image, import a ComfyUI workflow and select **Image to image**.
 Choose its **Starting image box** and **Prompt box**,
-and add any saved instructions for that edit model. In **Your creations**, click
-**Revise** on the image you want to change and enter your feedback. GenTool
-creates a separate result. Use **Revise** again on either version, or choose
-**Animate this image** to send that exact version to the video workflow. You can
-send your feedback directly to the edit model if you are using GenTool without
-an LLM.
+and add any saved instructions for that edit model. Click **Revise** on the
+image you want to change and say what should change. GenTool asks the LLM to
+apply your edits to the saved description, then sends the updated description
+and source image to ComfyUI. Each result stores its own updated description for
+the next revision. To enter a complete prompt yourself, open **Prompt options**
+and select **Use an exact edit prompt**.
 
 Keep checkpoints and LoRAs in ComfyUI’s model directories, or use its
 `extra_model_paths.yaml`. Set model names and LoRA strengths in ComfyUI before
@@ -180,9 +210,10 @@ Video playback and uncached files need the ComfyUI server and original files.
 **Load setup** opens the creation mode and restores the saved inputs from a
 result. New results capture the workflow presets, LLM templates, and seed.
 Older results use the records and presets still available. Generation uses your
-current service connections and model files. **Open in ComfyUI** opens the editor
-and downloads the exact submitted graph for the selected stage. Drag the JSON
-onto the ComfyUI canvas to import it.
+current service connections and model files. From **Open in ComfyUI**, choose
+the stage if shown, click **Download workflow JSON**, and open the editor
+using **Open ComfyUI in a new tab**. Drag the JSON onto the ComfyUI canvas to
+import the submitted graph.
 
 To permanently delete a result and its generated files from this PC, set the
 actual ComfyUI output folder in **Settings → Folders for permanent deletion**.
@@ -229,6 +260,13 @@ and publishes it when a matching version tag is pushed. Update `VERSION` and
 the changelog, then tag the commit with the version prefixed by `v` (for example,
 `v0.2.0`). A public GitHub repository and its first published release are needed
 for users to fetch updates.
+
+### Before publishing a release
+
+1. Run the automated tests and confirm the Windows and Linux checks pass in GitHub Actions.
+2. Extract the ZIP into a fresh folder and start it. Test an update from the previous release and confirm existing workflows, presets, and results are still available.
+3. Using real ComfyUI workflows and a local LLM, run Text to Image with a preset and with an exact prompt. Run Describe & Recreate with an image-to-image workflow and run Text to Image to Video through both stages.
+4. Cancel a running job, remove a waiting job, and retry a failed render. Load a pipeline result after changing its workflow in the library and confirm it still uses the saved version.
 
 ## Choose an LLM profile for workflows and nodes
 
@@ -281,6 +319,29 @@ to find prompts, workflow names, and filenames, and filter by media or creation
 mode. Select a tile to see its prompts, seed, workflow, and result actions.
 Double-click a tile to open the full-size viewer.
 
+## Queue, Compare, and LoRAs
+
+Use **Queue** to follow active and waiting generations. GenTool runs one job at
+a time while the server is open. In **Compare**, send one idea to multiple
+image workflows and set a shared, individual, or random seed. To hold the input
+text constant, choose **Use the same prompt as written for every workflow**.
+
+In **Create → Edit workflow**, choose an aspect ratio if the workflow uses
+ComfyUI’s Resolution Selector. ComfyUI calculates the dimensions using the
+workflow’s megapixel target. Use the same dialog to pick a model, edit a
+connected LoRA chain, or add a first LoRA when GenTool finds one standard model
+source. **Apply changes** uses your choices for the current browser session.
+Results record the model, aspect ratio, LoRAs, and seeds in **Metadata**.
+
+To use a separate LoRA directory, click **Set LoRA folder** in the dialog or
+under **Settings → ComfyUI → Model files and storage**. Browse for an existing
+folder on the computer running GenTool, or paste the path if the desktop
+picker is unavailable. Save and copy the startup option. Add it to the usual
+ComfyUI command on that computer and restart ComfyUI. Reopen **Edit workflow**
+to see the refreshed LoRA list.
+
+[GenTool UI guide](docs/ui-style.md)
+
 ## Pipeline Builder (beta)
 
 Open **Pipeline Builder** and add nodes or load the example. Select a node to
@@ -303,9 +364,11 @@ Use **Undo**, **Redo**, **Duplicate**, and **Disconnect** to edit the graph.
 **Save** stores the graph in your local library. **Export JSON** shares the graph
 and its settings. On another installation, select the corresponding local ComfyUI
 workflows and choose any required image files. **Run pipeline** executes the steps
-in dependency order and records generated media in Gallery. **Load setup** on a
-run restores its graph and saved input images. It uses the current presets and
-services referenced by the nodes.
+in dependency order and records generated media in Gallery. **Load setup** restores
+the graph, saved input images, and ComfyUI workflow versions recorded with the run.
+Older results use the current library workflows where a saved version is unavailable.
+Saving or exporting a reusable pipeline keeps workflow library references. LLM
+profiles, model files, and ComfyUI services come from your current setup.
 
 ## Troubleshooting and development
 
@@ -318,8 +381,8 @@ services referenced by the nodes.
   model size, resolution, or workflow. GenTool does not manage GPU allocation.
 - Timeout/restart: check ComfyUI’s queue/history before retrying; an already
   submitted job can keep running. Stopping GenTool does not cancel ComfyUI jobs.
-- One GenTool generation pipeline runs at a time. The current UI reports queue /
-  stage status, not sampling percentages. There is no cancellation control yet.
+- One GenTool generation pipeline runs at a time. Remove waiting jobs in **Queue**.
+  Jobs already submitted to ComfyUI can be managed in ComfyUI's queue.
 
 ```sh
 python3 -m unittest discover -s tests -v

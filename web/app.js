@@ -5,22 +5,35 @@ let connectionCheck = null;
 let mode = 'image';
 let referencePreviewUrl = '';
 let describePreviewUrl = '';
+let lastDescriptionInputs = null;
 let lastSetupBlocked = null;
 let resultReference = null;
+let resultReferencePrompt = '';
+let useOriginalPrompt = false;
+const draftedMessages = {image: null, video: null};
 let revisionSource = null;
 let promptPresets = [];
-let instructionsBeforePreset = null;
+const runPromptStyles = {image: {id: 'general'}, video: {id: 'general'}};
+let promptTasks = {};
 let builtinTemplates = {};
 const templateDrafts = {};
 let archivedProfiles = {};
 let describeReplay = null;
 let replayVision;
+const guideKeys = ['pose', 'depth'];
+const guidePreviews = {};
+let savedGuides = [];
+let revisionMask = null;
+let savedRevisionMask = '';
 const modelRoles = ['text_model', 'vision_model'];
 const modelFields = ['model_profile', ...modelRoles];
 const modeModels = {image: {}, chain: {}, video: {}, describe: {}, edit: {}};
 let workflowModelDraft = {};
 let editingModelProfile = '';
 const workflowFor = id => archivedProfiles[id] || config?.workflows[id];
+const hasSeed = workflow => Boolean(workflow?.bindings?.seed || workflow?.seed_available ||
+  Object.values(workflow?.graph || {}).some(node =>
+    ['seed', 'noise_seed'].some(field => Number.isInteger(node.inputs?.[field]))));
 function visionEnabled() {
   const workflow = selectedModelWorkflows(mode).at(-1);
   const chosen = modeModels[mode];
@@ -42,6 +55,10 @@ async function api(path, body) {
   const data = await r.json(); if (!r.ok) throw Error(data.error || r.statusText); return data;
 }
 function apiResponse(path, body) {
+  if (path === 'generate' && typeof generationWorkflowOverrides === 'function') body = generationWorkflowOverrides(body);
+  if (['generate', 'prompts', 'prompt-preview', 'prompt-assist', 'motion-ideas', 'compare', 'pipeline-run'].includes(path)) {
+    body = {...runPromptPayload(), ...body};
+  }
   return fetch('/api/' + path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-GenTool-Token':token}, body:JSON.stringify(body)});
 }
 async function streamApi(path, body, onText) {
@@ -70,6 +87,40 @@ async function streamApi(path, body, onText) {
   } finally {
     await reader.cancel().catch(() => {});
   }
+}
+
+const streamDisplays = new WeakMap();
+function displayStream(node, text, finish = false) {
+  const field = node.matches('textarea') ? 'value' : 'textContent';
+  const write = value => {
+    const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+    node[field] = value;
+    if (follow) node.scrollTop = node.scrollHeight;
+  };
+  let stream = streamDisplays.get(node);
+  if (finish || matchMedia('(prefers-reduced-motion: reduce)').matches || !text) {
+    if (stream) cancelAnimationFrame(stream.frame);
+    streamDisplays.delete(node);
+    if (node[field] !== text) write(text);
+    return;
+  }
+  if (!stream) {
+    stream = {target: '', frame: 0, shown: node[field]};
+    streamDisplays.set(node, stream);
+  }
+  if (!text.startsWith(stream.shown)) stream.shown = '';
+  stream.target = text;
+  if (stream.frame || stream.shown === text) return;
+  function advance() {
+    stream.frame = 0;
+    const remaining = stream.target.slice(stream.shown.length);
+    if (!remaining) return;
+    const characters = Array.from(remaining);
+    stream.shown += characters.slice(0, Math.max(1, Math.ceil(characters.length / 26))).join('');
+    write(stream.shown);
+    if (stream.shown !== stream.target) stream.frame = requestAnimationFrame(advance);
+  }
+  stream.frame = requestAnimationFrame(advance);
 }
 function guarded(fn) { return async function() { const button = this; button.disabled = true; try { await fn(); } catch(e) { notice(e.message, 'error'); } finally { button.disabled = false; } }; }
 function dialogAction(status, action) {
@@ -123,6 +174,10 @@ function renderSetup() {
   const selectedVideo = $('videoWorkflow').selectedOptions[0];
   const hasImage = Boolean(selectedImage?.value);
   const hasVideo = Boolean(selectedVideo?.value);
+  const workflowTools = $(describing ? 'recreateWorkflowTools' : 'selectedWorkflowTools');
+  const editWorkflow = $('editRunWorkflow');
+  if (editWorkflow.parentElement !== workflowTools) workflowTools.append(editWorkflow);
+  editWorkflow.hidden = !(mode === 'video' ? hasVideo : hasImage || (mode === 'chain' && hasVideo));
   const comfyReady = connectionResults?.ComfyUI === 'Connected';
   const namedModels = hasModelOverride(mode);
   const llmReady = connectionResults?.LLM === 'Connected' || namedModels;
@@ -135,23 +190,44 @@ function renderSetup() {
   $('recreateReferenceSlot').hidden = !recreateWithImage || !canChooseImage;
   $('addRecreateWorkflow').textContent = recreateWithImage ? 'Add image-to-image workflow' : 'Add image workflow';
   $('recreateMethodHelp').textContent = recreateWithImage ? 'Uses the description and original image.' : 'Uses the description to make a fresh image.';
-  $('recreateSeedField').hidden = !workflowFor(selectedImage?.value)?.bindings?.seed;
-  $('revisionSeedField').hidden = !workflowFor($('editWorkflow').value)?.bindings?.seed;
+  $('recreateSeedField').hidden = !hasSeed(workflowFor(selectedImage?.value));
+  $('revisionSeedField').hidden = !hasSeed(workflowFor($('editWorkflow').value));
   $('videoWorkflowPicker').hidden = !canChooseVideo;
   $('videoWorkflowEmpty').hidden = canChooseVideo;
   const needsImage = !describing && mode !== 'video';
   const needsVideo = mode === 'video' || mode === 'chain';
+  const imageProfile = workflowFor(selectedImage?.value);
+  const videoProfile = workflowFor(selectedVideo?.value);
+  const manual = $('manualPrompt').checked;
+  const initialProfile = mode === 'video' ? videoProfile : imageProfile;
+  const negativeInput = manual && Boolean(initialProfile?.bindings?.negative);
+  const generateNegative = ((!manual && Boolean(initialProfile?.bindings?.negative) &&
+    runPromptPreset(mode === 'video' ? 'video' : 'image')?.negative_prompt !== false) ||
+    (mode === 'chain' && Boolean(videoProfile?.bindings?.negative) && runPromptPreset('video')?.negative_prompt !== false));
+  $('createNegativeSettings').hidden = !(negativeInput || generateNegative);
+  $('manualNegativeField').hidden = !negativeInput;
+  $('generateNegativeField').hidden = !generateNegative;
+  $('createOptions').hidden = manual && mode !== 'chain' && !negativeInput;
   const needsReference = mode === 'video' && !resultReference && !$('referenceImage').files[0];
-  const imageHasSeed = needsImage && workflowFor(selectedImage?.value)?.bindings?.seed;
-  const videoHasSeed = needsVideo && workflowFor(selectedVideo?.value)?.bindings?.seed;
+  const imageHasSeed = needsImage && hasSeed(workflowFor(selectedImage?.value));
+  const videoHasSeed = needsVideo && hasSeed(workflowFor(selectedVideo?.value));
   $('seedControl').hidden = !(imageHasSeed || videoHasSeed);
-  for (const [id, selected] of [['image', selectedImage], ['video', selectedVideo]]) {
-    const workflow = workflowFor(selected?.value);
-    $(id + 'PromptStyle').textContent = workflow ? 'Prompt style: ' + promptStyle(workflow).name : '';
-  }
-  $('imageStatus').closest('li').hidden = !needsImage && !describing;
-  $('videoStatus').closest('li').hidden = !needsVideo;
-  $('comfyStatus').closest('li').hidden = false;
+  $('recreateGuides').hidden = !guideKeys.some(key => imageProfile?.bindings?.[key]);
+  $('guideSetupHelp').hidden = !$('recreateGuides').hidden;
+  for (const key of guideKeys) $(key + 'Guide').hidden = !imageProfile?.bindings?.[key];
+  updateGuidePreviews();
+  $('revisionMaskTools').hidden = !revisionSource || !workflowFor($('editWorkflow').value)?.bindings?.mask;
+  const imageRule = runPromptPreset('image');
+  const krea = ['krea-2', 'krea-2-raw-cfg'].includes(imageRule?.base || imageRule?.id);
+  const names = Object.values(imageProfile?.graph || {}).flatMap(node => [node.inputs?.ckpt_name, node.inputs?.unet_name])
+    .filter(name => typeof name === 'string');
+  const different = names.find(name => /sdxl|illustrious|autismmix|pony|flux|qwen[_. -]*image/i.test(name) && !/krea[_. -]*2/i.test(name));
+  $('kreaCheckpointNotice').hidden = !krea || !different || mode === 'video' || manual;
+  $('kreaCheckpointNotice').textContent = different && krea
+    ? `Selected workflow loads ${different}. The Krea 2 preset changes the instructions only.` : '';
+  $('imageStatus').closest('li').hidden = !needsImage;
+  $('videoStatus').closest('li').hidden = mode !== 'chain';
+  $('comfyStatus').closest('li').hidden = describing;
   function row(id, state, label, help, action = '') {
     const status = $(id + 'Status');
     status.dataset.state = state;
@@ -182,9 +258,9 @@ function renderSetup() {
       hasVideo ? '' : canChooseVideo ? 'Choose video workflow' : 'Add video workflow');
   let summary = 'Checking connections…';
   if (connectionResults) {
-    if (describing) summary = !llmReady ? 'Connect your vision-capable LLM.'
-      : comfyReady && hasImage ? 'Ready to describe or recreate an image.'
-      : 'Ready to describe. Recreation also needs ComfyUI and an image workflow.';
+    if (describing) summary = llmReady ? 'Ready to describe photos.' : 'Connect your vision-capable LLM.';
+    else if (mode === 'video') summary = !comfyReady ? 'ComfyUI isn’t connected'
+      : !llmReady && !$('manualPrompt').checked ? 'LLM isn’t connected' : 'Ready';
     else if (!comfyReady) summary = 'Connect ComfyUI to generate.';
     else if ((needsImage && !hasImage) || (needsVideo && !hasVideo)) summary = 'Choose a workflow below.';
     else if (needsReference) summary = 'Choose a starting image below.';
@@ -197,7 +273,7 @@ function renderSetup() {
     : !comfyReady || (!llmReady && (mode === 'chain' || !$('manualPrompt').checked))));
   $('setupChecklist').dataset.state = blocked ? 'attention' : 'normal';
   if ((connectionResults || blocked) && blocked !== lastSetupBlocked) {
-    $('setupChecklist').open = blocked;
+    if (mode !== 'video') $('setupChecklist').open = blocked;
     lastSetupBlocked = blocked;
   }
 }
@@ -348,7 +424,7 @@ function refreshModelSelectors() {
     () => { renderSetup(); updateIdeaHelp(); });
   renderModelPicker($('describeModels'), modeModels.describe, modelRoles,
     defaultLlmLabel(selectedModelWorkflows('describe')), renderSetup);
-  renderModelPicker($('revisionModels'), modeModels.edit, modelRoles, defaultLlmLabel(selectedModelWorkflows('edit')));
+  renderModelPicker($('revisionModels'), modeModels.edit, ['text_model'], defaultLlmLabel(selectedModelWorkflows('edit'), ['text_model']));
   renderModelPicker($('workflowModels'), workflowModelDraft, modelRoles, defaultLlmLabel());
 }
 
@@ -468,40 +544,158 @@ $('saveModelProfile').onclick = dialogAction('modelProfileStatus', async () => {
 
 function updateIdeaHelp() {
   $('ideaHelp').textContent = mode === 'video'
-    ? visionEnabled() ? 'The selected vision model can inspect the image. Add motion direction if you want.'
-      : 'Describe the starting image and how it should move.'
+    ? visionEnabled() ? 'Motion direction is optional with a vision model.' : ''
     : mode === 'chain' ? 'One idea guides both the image and the video.' : 'Describe the scene. GenTool writes the model prompt.';
+  $('ideaHelp').hidden = !$('ideaHelp').textContent;
 }
 function syncMode() {
   $('describeForm').hidden = mode !== 'describe';
   $('standardCreateForm').hidden = mode === 'describe';
   const direct = mode === 'video';
+  $('create').classList.toggle('video-create', direct);
+  $('setupLabel').textContent = direct ? 'Connections' : 'Setup';
+  $('createWorkflowHelp').hidden = direct;
   const manual = $('manualPrompt').checked;
+  $('manualPromptLabel').textContent = mode === 'chain' ? 'Use exact image prompt' : 'Use exact prompt (skip LLM)';
+  $('createImagePromptPreset').hidden = direct || manual;
+  $('createVideoPromptPreset').hidden = mode !== 'chain' && (!direct || manual);
+  $('askPrompt').hidden = direct;
   $('ideaField').hidden = manual;
+  updateAnimationPromptChoice();
+  updatePositiveWordCount();
   $('manualPromptField').hidden = !manual;
   $('writePrompts').hidden = manual;
+  $('createLlmSettings').hidden = manual && mode !== 'chain';
   const workflowSlot = $(mode === 'describe' ? 'recreateWorkflowSlot' : 'standardImageWorkflowSlot');
   if ($('imageWorkflowField').parentElement !== workflowSlot) workflowSlot.append($('imageWorkflowField'));
   $('standardImageWorkflowSlot').hidden = direct;
   $('videoWorkflowField').hidden = mode === 'image';
   $('referenceField').hidden = !direct;
-  $('imageInstructionsField').hidden = direct;
-  $('videoInstructionsField').hidden = mode === 'image';
-  $('ideaLabel').textContent = direct ? 'How should the image move?' : 'What do you want to see?';
-  $('idea').placeholder = direct ? 'e.g. The curtains move gently as the camera slowly pans right' : 'e.g. A lantern-lit noodle shop in the rain';
+  $('createSubjects').hidden = direct || manual;
+  $('ideaLabel').textContent = direct ? 'Motion' : 'What do you want to see?';
+  $('idea').placeholder = direct ? 'e.g. A cyclist passes as the camera pans right' : 'e.g. A lantern-lit noodle shop in the rain';
   updateIdeaHelp();
-  $('positiveLabel').textContent = direct ? 'Motion prompt' : 'Model prompt';
+  $('positiveLabel').textContent = direct ? 'Motion prompt' : 'Exact image prompt';
   $('positive').placeholder = direct ? 'e.g. The camera moves slowly closer as the curtains sway' : 'e.g. A lantern-lit noodle shop in the rain';
   $('promptHelp').textContent = mode === 'chain'
     ? 'Enter one image prompt. GenTool writes the motion prompt and makes the video after the image is ready.'
     : direct
       ? 'GenTool sends these words directly to the video model.'
       : 'GenTool sends these words directly to the image model.';
-  $('writePrompts').textContent = direct ? 'Write motion prompt with LLM' : 'Write prompt with LLM';
+  $('writePrompts').textContent = direct ? 'Draft motion prompt' : 'Draft prompt';
   $('generate').textContent = mode === 'chain' ? 'Generate image and video' : direct ? 'Generate video' : 'Generate image';
   refreshModelSelectors();
   renderSetup();
 }
+
+function countWords(value) {
+  return (value.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []).length;
+}
+function wordCountLabel(value) {
+  const count = countWords(value);
+  return `${count} ${count === 1 ? 'word' : 'words'}`;
+}
+function updatePositiveWordCount() {
+  $('positiveWordCount').textContent = wordCountLabel($('positive').value);
+}
+function originalAnimationSelected() {
+  return mode === 'video' && Boolean(resultReference) && useOriginalPrompt && !$('manualPrompt').checked;
+}
+function updateAnimationPromptChoice() {
+  const active = originalAnimationSelected();
+  $('animationPromptChoice').hidden = mode !== 'video' || !resultReference;
+  $('originalPromptActive').hidden = !active;
+  $('previewAnimationMessage').hidden = !active && !(resultReference && draftedMessages.video);
+  $('ideaDirection').hidden = active;
+}
+$('positive').oninput = () => {
+  if (!$('positive').value.trim()) draftedMessages[mode === 'video' ? 'video' : 'image'] = null;
+  updatePositiveWordCount();
+};
+$('useOriginalPrompt').onclick = () => {
+  $('manualPrompt').checked = false;
+  useOriginalPrompt = true;
+  $('idea').value = '';
+  syncMode();
+  $('writePrompts').click();
+};
+$('writeMyMotion').onclick = () => {
+  useOriginalPrompt = false;
+  $('manualPrompt').checked = true;
+  syncMode();
+  $('positive').focus();
+};
+$('pickMotionIdea').onclick = guarded(async () => {
+  const workflow = $('videoWorkflow').value;
+  requireInput(workflow, $('addVideoWorkflow').hidden ? 'videoWorkflow' : 'addVideoWorkflow', 'Choose a video workflow first.');
+  const source = resultReference;
+  const status = element('p', 'Thinking of motion ideas…', 'hint');
+  showResultDialog('Motion ideas', status);
+  try {
+    const {ideas} = await api('motion-ideas', {video_workflow: workflow, ...referenceSelection(source),
+      ...modeModels.video, llm_vision_override: replayVision});
+    if (!status.isConnected || !$('resultDialog').open || source !== resultReference) return;
+    status.replaceWith(...ideas.map(idea => {
+      const row = element('div', undefined, 'motion-idea');
+      row.append(element('p', idea), resultButton('Draft this motion', () => {
+        $('resultDialog').close();
+        $('manualPrompt').checked = false;
+        useOriginalPrompt = false;
+        $('idea').value = idea;
+        syncMode();
+        $('writePrompts').click();
+      }));
+      return row;
+    }));
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+$('previewAnimationMessage').onclick = guarded(async () => {
+  if (!originalAnimationSelected() && draftedMessages.video?.text) {
+    showResultDialog('Message sent to the video LLM', element('pre', draftedMessages.video.text, 'prompt-preview'));
+    return;
+  }
+  const workflow = $('videoWorkflow').value;
+  requireInput(workflow, $('addVideoWorkflow').hidden ? 'videoWorkflow' : 'addVideoWorkflow', 'Choose a video workflow first.');
+  const label = element('label', 'Motion instructions for this run');
+  const input = element('textarea');
+  input.rows = 3;
+  input.value = $('videoInstructions').value;
+  label.append(input);
+  const preview = element('pre', '', 'prompt-preview');
+  preview.tabIndex = 0;
+  const status = element('p', '', 'hint');
+  status.setAttribute('role', 'status');
+  const refresh = resultButton('Update message', async () => {
+    refresh.disabled = true;
+    status.textContent = 'Preparing message preview…';
+    $('videoInstructions').value = input.value;
+    const instructions = input.value;
+    try {
+      const {prompt} = await api('prompt-preview', {
+        kind: 'video', video_workflow: workflow, use_original_prompt: true,
+        ...referenceSelection(resultReference), attach_image: true, ...modeModels.video,
+        llm_templates: {...templateDrafts}, llm_vision_override: replayVision,
+        use_negative: $('useNegative').checked, video_instructions: instructions,
+      });
+      if (instructions === input.value) {
+        preview.textContent = prompt;
+        status.textContent = '';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      refresh.disabled = false;
+    }
+  });
+  input.oninput = () => {
+    $('videoInstructions').value = input.value;
+    status.textContent = 'Instructions updated. Refresh the message to see the changes.';
+  };
+  showResultDialog('Message to video LLM', label, refresh, status, preview);
+  await refresh.onclick();
+});
 function switchMode(next) {
   const currentDraft = mode === 'video' ? 'video' : 'image';
   const targetDraft = next === 'video' ? 'video' : 'image';
@@ -512,6 +706,10 @@ function switchMode(next) {
       drafts[currentDraft][id] = $(id).value;
       $(id).value = drafts[targetDraft][id] || '';
     }
+  }
+  if (next === 'video' && mode !== 'video') {
+    $('setupChecklist').open = false;
+    $('createOptions').open = false;
   }
   mode = next;
   document.querySelector(`[name="creationMode"][value="${mode}"]`).checked = true;
@@ -570,37 +768,115 @@ function allPromptPresets(kind) {
   return [...promptPresets, ...(config?.custom_prompt_presets || [])].filter(item => item.kind === kind);
 }
 
-function promptStyle(workflow) {
-  const instructions = workflow.instructions?.trim();
-  if (!instructions) return {id: 'general', name: 'General'};
-  const matches = allPromptPresets(workflow.kind).filter(item => item.instructions.trim() === instructions);
-  return matches.find(item => item.id === workflow.prompt_preset) || matches[0] ||
-    {id: 'custom', name: 'Custom instructions'};
+function runPromptPreset(kind) {
+  return allPromptPresets(kind).find(item => item.id === runPromptStyles[kind].id);
 }
 
-function showSelectedPromptPreset() {
-  const preset = allPromptPresets($('workflowKind').value).find(item => item.id === $('promptPreset').value);
-  $('promptPresetHelp').textContent = preset?.summary || '';
-  $('promptPresetHelp').hidden = !preset?.summary;
-  const source = $('promptPresetSource');
-  source.hidden = !preset?.source;
-  if (preset?.source) source.href = preset.source;
-  else source.removeAttribute('href');
+function runPromptPayload() {
+  return Object.fromEntries(Object.entries(runPromptStyles).flatMap(([kind, state]) => {
+    const rules = state.rules ?? runPromptPreset(kind)?.instructions ?? promptTasks[kind];
+    return [[kind + '_prompt_style', state.id], ...(rules ? [[kind + '_prompt_rules', rules]] : [])];
+  }));
 }
 
-function refreshPromptPresets(preferred = $('promptPreset').value) {
-  const kind = $('workflowKind').value;
-  const matches = allPromptPresets(kind);
-  options($('promptPreset'), [['general', 'General'], ...matches.map(item => [item.id, item.name]), ['custom', 'Write my own rules']]);
-  $('promptPreset').value = promptStyle({kind, instructions: $('workflowInstructions').value, prompt_preset: preferred}).id;
-  showSelectedPromptPreset();
+function refreshRunPromptPickers() {
+  for (const container of document.querySelectorAll('[data-prompt-picker]')) {
+    const kind = container.dataset.promptPicker;
+    const state = runPromptStyles[kind];
+    const label = element('label', kind === 'video' ? 'Video prompt preset' : 'Image prompt preset');
+    const select = element('select');
+    options(select, [['general', 'General'], ...allPromptPresets(kind).map(item => [item.id, item.name])]);
+    select.value = state.id;
+    select.onchange = () => {
+      runPromptStyles[kind] = {id: select.value};
+      for (const peer of document.querySelectorAll(`[data-prompt-picker="${kind}"] select`)) peer.value = select.value;
+      renderSetup();
+    };
+    label.append(select);
+    container.replaceChildren(label, resultButton('View / edit', () => editRunPromptPreset(kind, container.closest('.tab').id)));
+  }
 }
 
-function resetPromptPresetDraft() {
-  $('promptPresetName').value = '';
-  $('undoPromptPreset').hidden = $('promptPresetStatus').hidden = true;
-  instructionsBeforePreset = null;
-  refreshPromptPresets();
+function presetPreviewInput(kind, scope) {
+  if (scope === 'pipelines') return {idea: '[Input from the pipeline node]'};
+  if (scope === 'compare') return {idea: $('compareIdea').value.trim() || '[Your idea]'};
+  const directVideo = kind === 'video' && mode === 'video';
+  const chainedVideo = kind === 'video' && mode === 'chain';
+  const describing = mode === 'describe';
+  const editReference = describing && $('recreateMethod').value === 'reference';
+  const workflow = kind === 'video' ? 'videoWorkflow' : editReference ? 'recreateReferenceWorkflow' : 'imageWorkflow';
+  const workflowField = kind === 'video' ? 'video_workflow' : editReference ? 'edit_workflow' : 'workflow';
+  const idea = describing ? $('imageDescription').value.trim() : $('idea').value.trim();
+  return {kind, mode, idea: chainedVideo ? idea : idea || (describing ? '[Description of the uploaded image]' : '[Your idea]'),
+    [workflowField]: $(workflow).value, ...modeModels[mode], llm_vision_override: replayVision,
+    ...referenceSelection(directVideo ? resultReference : null),
+    use_original_prompt: chainedVideo || (directVideo && originalAnimationSelected()),
+    attach_image: kind === 'video' && (chainedVideo || Boolean(resultReference || $('referenceImage').files[0])),
+    image_context: chainedVideo ? $('manualPrompt').checked ? $('positive').value : '[Prompt written for the generated image]' : '',
+    subjects: kind === 'image' ? subjectNotes(describing ? 'recreateSubjects' : 'createSubjects') : [],
+    must_keep: describing ? $('recreateMustKeep').value.trim() : '',
+    use_negative: $('useNegative').checked, image_instructions: $('imageInstructions').value,
+    video_instructions: $('videoInstructions').value};
+}
+
+function editRunPromptPreset(kind, scope) {
+  const state = runPromptStyles[kind];
+  const preset = runPromptPreset(kind);
+  const instructions = element('label', 'Instructions sent to the LLM');
+  const rules = element('textarea');
+  Object.assign(rules, {rows: 10, maxLength: 20000, value: state.rules ?? preset?.instructions ?? promptTasks[kind] ?? ''});
+  instructions.append(rules);
+  const nameLabel = element('label', 'Name for a new preset');
+  const name = element('input');
+  Object.assign(name, {maxLength: 80, placeholder: 'e.g. Krea 2 — Keep all details'});
+  nameLabel.append(name);
+  const status = element('p', '', 'hint');
+  status.setAttribute('role', 'status');
+  const previewNote = element('p', scope === 'pipelines'
+    ? 'The preview uses a placeholder for inputs supplied by pipeline nodes.'
+    : scope === 'compare' ? 'The preview uses your comparison idea. Prompt settings can differ by workflow.' : '', 'hint');
+  previewNote.hidden = true;
+  const preview = element('pre', '', 'prompt-preview');
+  preview.hidden = true;
+  const apply = () => {
+    if (!rules.value.trim()) throw Error('Enter instructions first.');
+    return rules.value.trim();
+  };
+  const buttons = element('div', undefined, 'row');
+  buttons.append(resultButton('Preview full message', guarded(async () => {
+    const text = apply();
+    const {prompt} = await api('prompt-preview', {kind, ...presetPreviewInput(kind, scope),
+      [kind + '_prompt_style']: state.id, [kind + '_prompt_rules']: text});
+    preview.textContent = prompt;
+    preview.hidden = false;
+    previewNote.hidden = !previewNote.textContent;
+  })), resultButton('Use for this run', guarded(async () => {
+    state.rules = apply();
+    $('resultDialog').close();
+    notice('Prompt instructions updated for this run.');
+  })), resultButton('Save as new preset', guarded(async () => {
+    const text = apply();
+    const title = name.value.trim();
+    if (!title) {
+      name.focus();
+      status.textContent = 'Enter a name for this version.';
+      return;
+    }
+    if (allPromptPresets(kind).some(item => item.name.toLowerCase() === title.toLowerCase())) {
+      status.textContent = 'A preset with that name already exists. Choose a different name.';
+      return;
+    }
+    const saved = await api('prompt-presets', {kind, name: title, instructions: text,
+      base: preset?.base || preset?.id || 'general'});
+    config.custom_prompt_presets = saved.custom_prompt_presets;
+    runPromptStyles[kind] = {id: saved.id};
+    refreshRunPromptPickers();
+    renderSetup();
+    $('resultDialog').close();
+    notice('Prompt preset saved and selected.');
+  }), 'primary'));
+  showResultDialog(`Edit ${kind} prompt preset`, instructions, nameLabel, buttons, status, previewNote, preview);
+  rules.focus();
 }
 
 function inspect(output = $('outputNode').value) {
@@ -617,12 +893,18 @@ function inspect(output = $('outputNode').value) {
     ...(kind !== 'image' ? [['image', 'Starting image box', 'Choose where ComfyUI loads the image.']] : []),
     ['negative', 'Negative prompt box (optional)', 'Choose the ComfyUI box for things to avoid, or leave it as set in ComfyUI.'],
     ['seed', 'Seed field', 'Choose a sampler seed if you want to set it from Create.'],
+    ...(kind !== 'video' ? [
+      ['pose', 'Pose reference image', 'Map a separate image loader used by your pose workflow.'],
+      ['depth', 'Depth reference image', 'Map a separate image loader used by your depth workflow.'],
+    ] : []),
+    ...(kind === 'edit' ? [['mask', 'Edit mask image', 'Map a separate image loader that feeds a mask from its red channel.']] : []),
   ];
   $('bindings').replaceChildren();
   $('optionalBindings').replaceChildren();
   for (const [key, title, help] of fields) {
     const suggestions = input => {
       if (key === 'image') return input.node.class_type === 'LoadImage' && input.field === 'image';
+      if (['pose', 'depth', 'mask'].includes(key)) return input.field === 'image' && input.title.toLowerCase().includes(key);
       if (key === 'seed') return /^(seed|noise_seed)$/.test(input.field);
       if (key === 'negative') {
         if (/^negative(?:[_ -]?(?:prompt|text|conditioning))?$/i.test(input.field)) return true;
@@ -670,36 +952,31 @@ function inspect(output = $('outputNode').value) {
   options($('outputNode'), outputs, 'Choose automatically');
   $('outputNode').value = output;
   $('outputChoice').hidden = video;
-  $('workflowInstructions').placeholder = video
-    ? 'e.g. Describe subject motion and camera movement in one short paragraph.'
-    : kind === 'edit' ? 'e.g. State the requested changes clearly and say what to preserve.'
-      : 'e.g. Use natural sentences for Krea, or short comma-separated tags for an anime model.';
-  const instructionLabels = {image: 'Image prompt instructions', video: 'Video prompt instructions', edit: 'Image-to-image prompt instructions'};
-  $('workflowInstructionsLabel').textContent = instructionLabels[kind];
-  refreshPromptPresets();
   showWorkflowFields(true);
 }
 function loadWorkflow(id = '', kind = '') {
   editing=id; const p=config.workflows[id] || {};
   $('savedWorkflow').value=id;$('workflowName').value=p.name || '';$('workflowKind').value=p.kind || kind || 'image';
-  $('graph').value=JSON.stringify(p.graph || {},null,2);$('workflowInstructions').value=p.instructions || '';
+  $('graph').value=JSON.stringify(p.graph || {},null,2);
   draftBindings={...p.bindings};
   workflowModelDraft = Object.fromEntries(modelFields.map(field => [field, p[field] || '']));
   refreshModelSelectors();
   $('workflowOptional').open = false;
-  resetPromptPresetDraft();
   importStatus('', p.graph ? '' : 'No file selected');
   showWorkflowFields(false);
   if (p.graph) {
     inspect(p.output_node || '');
-    refreshPromptPresets(p.prompt_preset);
   }
 }
 function profile() {
-  const p={name:$('workflowName').value.trim(),kind:$('workflowKind').value,graph:graphValue(),bindings:{...draftBindings},instructions:$('workflowInstructions').value,output_node:$('outputNode').value.trim()};
+  const p={name:$('workflowName').value.trim(),kind:$('workflowKind').value,graph:graphValue(),bindings:{...draftBindings},output_node:$('outputNode').value.trim()};
   for (const field of modelFields) if (workflowModelDraft[field]) p[field] = workflowModelDraft[field];
   if (p.kind === 'image') delete p.bindings.image;
-  p.prompt_preset = promptStyle({...p, prompt_preset: $('promptPreset').value}).id;
+  if (p.kind !== 'edit') delete p.bindings.mask;
+  if (p.kind === 'video') {
+    delete p.bindings.pose;
+    delete p.bindings.depth;
+  }
   requireInput(p.name, 'workflowName', 'Give the workflow a name.');
   requireInput(p.bindings.positive, 'bind-positive', 'Choose the box where you normally type the prompt in ComfyUI.');
   if (p.kind !== 'image') {
@@ -720,6 +997,7 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
     else n.removeAttribute('aria-current');
   });
   if (typeof onStudioTab === 'function') onStudioTab(b.dataset.tab);
+  if (typeof onWorkbenchTab === 'function') onWorkbenchTab(b.dataset.tab);
 });
 const openTab = tab => document.querySelector(`[data-tab="${tab}"]`).click();
 $('openWorkflows').onclick = () => openTab('workflows');
@@ -745,18 +1023,33 @@ $('fixImage').onclick = () => {
 $('fixVideo').onclick = () => $('videoWorkflow').options.length > 1 ? $('videoWorkflow').focus() : addWorkflow('video');
 $('addVideoWorkflow').onclick = () => addWorkflow('video');
 $('addImageWorkflow').onclick = () => addWorkflow('image');
-$('addRecreateWorkflow').onclick = () => addWorkflow($('recreateMethod').value === 'reference' ? 'edit' : 'image');
+$('addRecreateWorkflow').onclick = () => {
+  $('recreateDialog').close();
+  addWorkflow($('recreateMethod').value === 'reference' ? 'edit' : 'image');
+};
 $('imageWorkflow').onchange = $('videoWorkflow').onchange = $('recreateMethod').onchange =
   $('recreateReferenceWorkflow').onchange = $('editWorkflow').onchange = () => {
     refreshModelSelectors();
     renderSetup();
     updateIdeaHelp();
   };
-$('manualPrompt').onchange = syncMode;
+$('manualPrompt').onchange = () => {
+  const draft = draftedMessages[mode === 'video' ? 'video' : 'image'];
+  if ($('manualPrompt').checked) {
+    $('positive').value = $('idea').value;
+    draftedMessages[mode === 'video' ? 'video' : 'image'] = null;
+    if (mode === 'video') useOriginalPrompt = false;
+  } else if (!draft) {
+    $('idea').value = $('positive').value;
+  }
+  syncMode();
+  $($('manualPrompt').checked ? 'positive' : 'idea').focus();
+};
 $('addEditWorkflow').onclick = () => addWorkflow('edit');
 $('cancelRevision').onclick = () => {
   $('revisionPanel').hidden = true;
   revisionSource = null;
+  setRevisionMask(null);
 };
 $('clearResultReference').onclick = () => setResultReference(null);
 document.querySelectorAll('[name="creationMode"]').forEach(input => {
@@ -765,6 +1058,7 @@ document.querySelectorAll('[name="creationMode"]').forEach(input => {
 $('referenceImage').onchange = () => {
   if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl);
   const file = $('referenceImage').files[0];
+  $('referenceFileName').textContent = file?.name || 'PNG, JPEG, or WebP · Up to 10 MB';
   const preview = $('referencePreview');
   preview.hidden = !file;
   if (file) {
@@ -778,70 +1072,262 @@ $('referenceImage').onchange = () => {
 };
 $('describeImage').onchange = () => {
   describeReplay = null;
+  lastDescriptionInputs = null;
+  savedGuides = [];
+  for (const key of guideKeys) {
+    $(key + 'Mode').value = '';
+    $(key + 'Input').value = '';
+    setGuideFile(key);
+  }
+  $('recreateMustKeep').value = '';
+  $('recreateExact').checked = false;
+  $('recreatePromptPreset').hidden = false;
+  setSubjectNotes('recreateSubjects', []);
   if (describePreviewUrl) URL.revokeObjectURL(describePreviewUrl);
   const file = $('describeImage').files[0];
   describePreviewUrl = file ? URL.createObjectURL(file) : '';
-  const preview = $('describePreview');
-  preview.hidden = !describePreviewUrl;
-  if (describePreviewUrl) preview.src = describePreviewUrl;
-  else preview.removeAttribute('src');
+  showDescribePhoto(describePreviewUrl, file?.name);
   $('descriptionResult').hidden = true;
   $('imageDescription').value = '';
+  updateDescriptionActions();
 };
-$('realisticDescription').checked = localStorage.getItem('gentool.realisticDescription') === 'true';
-$('realisticDescription').onchange = () => {
-  localStorage.setItem('gentool.realisticDescription', String($('realisticDescription').checked));
-  refreshDescriptionPrompt();
+function showDescribePhoto(url, name) {
+  const preview = $('describePreview');
+  preview.hidden = !url;
+  if (url) preview.src = url;
+  else preview.removeAttribute('src');
+  $('describeUploadTitle').textContent = url ? 'Photo ready' : 'Drop a photo here';
+  $('describeUploadAction').textContent = url ? 'Replace photo' : 'Choose photo';
+  $('describeFileName').textContent = name || 'PNG, JPEG, or WebP · Up to 10 MB';
+}
+const describeDrop = $('describeDrop');
+describeDrop.ondragover = event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = $('describeImage').disabled ? 'none' : 'copy';
+  if (!$('describeImage').disabled) describeDrop.classList.add('dragging');
+};
+describeDrop.ondragleave = event => {
+  if (!describeDrop.contains(event.relatedTarget)) describeDrop.classList.remove('dragging');
+};
+describeDrop.ondrop = event => {
+  event.preventDefault();
+  describeDrop.classList.remove('dragging');
+  const input = $('describeImage');
+  const file = event.dataTransfer.files[0];
+  if (!file || input.disabled) return;
+  if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    return notice('Choose a PNG, JPEG, or WebP photo.', 'error');
+  }
+  if (file.size > 10 * 1024 * 1024) return notice('Choose a photo under 10 MB.', 'error');
+  const upload = new DataTransfer();
+  upload.items.add(file);
+  input.files = upload.files;
+  input.onchange();
+};
+$('recreateExact').onchange = () => { $('recreatePromptPreset').hidden = $('recreateExact').checked; };
+function updateDescriptionActions() {
+  const hasDescription = Boolean($('imageDescription').value.trim());
+  const hasPhoto = Boolean($('describeImage').files[0] || describeReplay);
+  $('askUploadedImage').hidden = $('openRecreation').hidden = !hasPhoto;
+  $('recreateImage').textContent = hasDescription ? 'Recreate from this description' : 'Recreate image';
+  $('recreateDescriptionHelp').textContent = hasDescription
+    ? 'Uses the description currently on screen.' : 'GenTool will describe the photo, then use that description to recreate it.';
+  $('writeDescription').hidden = hasDescription;
+  $('copyDescription').disabled = $('sendDescription').disabled = !hasDescription;
+  $('descriptionInputs').hidden = !lastDescriptionInputs;
+}
+$('imageDescription').oninput = updateDescriptionActions;
+$('sendDescription').onclick = () => {
+  const description = $('imageDescription').value;
+  if (!description.trim()) return;
+  $('idea').value = description;
+  $('positive').value = $('negative').value = '';
+  $('manualPrompt').checked = false;
+  draftedMessages.image = null;
+  switchMode('image');
+  $('idea').focus();
+  notice('Description added as your idea. Generate when you’re ready.');
+};
+$('writeDescription').onclick = () => {
+  $('recreateDialog').close();
+  $('descriptionResult').hidden = false;
+  $('imageDescription').focus();
+};
+$('openDescribeModels').onclick = () => $('describeModelDialog').showModal();
+$('closeDescribeModels').onclick = () => $('describeModelDialog').close();
+$('openRecreation').onclick = () => {
+  $('recreateStatus').textContent = '';
+  $('recreateDialog').showModal();
+};
+$('closeRecreation').onclick = () => $('recreateDialog').close();
+
+function setGuideFile(key) {
+  if (guidePreviews[key]) URL.revokeObjectURL(guidePreviews[key]);
+  const file = $(key + 'Input').files[0];
+  guidePreviews[key] = file ? URL.createObjectURL(file) : '';
+  updateGuidePreviews();
+}
+function guideUrl(job, key) {
+  return '/api/guide-image/' + encodeURIComponent(job) + '/' + key;
+}
+function updateGuidePreviews() {
+  for (const key of guideKeys) {
+    const choice = $(key + 'Mode').value;
+    const enabled = !$(key + 'Guide').hidden;
+    const src = choice === 'original' ? $('describePreview').getAttribute('src') :
+      choice === 'upload' ? guidePreviews[key] || (describeReplay && savedGuides.includes(key) ? guideUrl(describeReplay, key) : '') : '';
+    $(key + 'GuideUpload').hidden = !enabled || choice !== 'upload';
+    const preview = $(key + 'GuidePreview');
+    preview.hidden = !enabled || !src;
+    if (src) preview.src = src;
+    else preview.removeAttribute('src');
+  }
+}
+for (const key of guideKeys) {
+  $(key + 'Mode').onchange = updateGuidePreviews;
+  $(key + 'Input').onchange = () => setGuideFile(key);
+}
+
+async function recreateGuides(workflow) {
+  const inputs = {};
+  for (const key of guideKeys) {
+    const choice = $(key + 'Mode').value;
+    if (!choice || !workflowFor(workflow)?.bindings?.[key]) continue;
+    inputs[key + '_mode'] = choice;
+    if (choice !== 'upload') continue;
+    const input = $(key + 'Input');
+    const file = input.files[0];
+    requireInput(file || (describeReplay && savedGuides.includes(key)), input.id, `Choose a ${key} reference image.`);
+    if (file) inputs[key + '_image'] = await referenceData(file);
+  }
+  return inputs;
+}
+
+function setSubjectNotes(containerId, notes) {
+  const container = $(containerId);
+  const list = document.createElement('div');
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'secondary';
+  add.textContent = 'Add subject';
+  const heading = document.createElement('p');
+  heading.className = 'hint';
+  heading.textContent = 'Describe each subject’s position, pose, and action.';
+  function addNote(note = '') {
+    const row = document.createElement('div');
+    row.className = 'subject-note';
+    const field = document.createElement('textarea');
+    field.rows = 2;
+    field.maxLength = 500;
+    field.value = note;
+    field.placeholder = 'e.g. Left: seated, reaching for the cup';
+    field.setAttribute('aria-label', 'Subject position, pose, and action');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'llm-editor-link';
+    remove.textContent = 'Remove';
+    remove.onclick = () => {
+      row.remove();
+      add.disabled = false;
+      add.focus();
+    };
+    row.append(field, remove);
+    list.append(row);
+    add.disabled = list.childElementCount >= 4;
+    return field;
+  }
+  add.onclick = () => addNote().focus();
+  container.replaceChildren(heading, list, add);
+  notes.forEach(note => addNote(note));
+}
+function subjectNotes(containerId) {
+  return [...$(containerId).querySelectorAll('textarea')].map(field => field.value.trim()).filter(Boolean);
+}
+setSubjectNotes('createSubjects', []);
+setSubjectNotes('recreateSubjects', []);
+$('describeStyle').value = localStorage.getItem('gentool.realisticDescription') === 'true' ? 'realistic' : 'detailed';
+$('describeStyle').onchange = () => {
+  localStorage.setItem('gentool.realisticDescription', String($('describeStyle').value === 'realistic'));
 };
 
-function describeAction(recreate) {
-  return guarded(async () => {
-    const input = $('describeImage');
-    requireInput(input.files[0] || describeReplay, 'describeImage', 'Choose an image first.');
-    const method = $('recreateMethod').value;
-    const picker = method === 'reference' ? 'recreateReferenceWorkflow' : 'imageWorkflow';
-    const workflow = $(picker).value;
-    if (recreate) {
-      const control = $('addRecreateWorkflow').hidden ? picker : 'addRecreateWorkflow';
-      requireInput(workflow, control, 'Choose an image workflow for recreation first.');
-    }
-    const status = $('descriptionStatus');
-    const peer = $(recreate ? 'generateDescription' : 'recreateImage');
-    input.disabled = peer.disabled = true;
-    $('descriptionProgress').hidden = false;
-    status.textContent = recreate ? 'Starting recreation…' : 'Describing the image…';
-    try {
-      const workflowField = method === 'reference' ? 'edit_workflow' : 'workflow';
-      const payload = {realistic_description: $('realisticDescription').checked, llm_templates: {...templateDrafts},
-        ...modeModels.describe, [workflowField]: workflow};
-      if (describeReplay) payload.replay_input = describeReplay;
-      else payload.reference_image = await referenceData(input.files[0]);
-      if (recreate) {
-        const seed = readSeed('recreateSeed', 'recreateSeedField');
-        await api('generate', {...payload, mode: 'recreate', recreate_method: method,
-          seed, stream: true,
-          use_negative: $('useNegative').checked, image_instructions: $('imageInstructions').value});
-        await poll();
-      } else {
-        const description = $('imageDescription');
-        description.value = '';
-        $('copyDescription').disabled = true;
-        $('descriptionResult').hidden = false;
-        const result = await streamApi('describe', payload, chunk => {
-          description.value += chunk;
-          description.scrollTop = description.scrollHeight;
-        });
-        description.value = result.description;
-      }
-    } finally {
-      input.disabled = peer.disabled = false;
-      $('copyDescription').disabled = !$('imageDescription').value;
-      $('descriptionProgress').hidden = true;
-    }
-  });
+function describeModelPayload() {
+  const reference = $('recreateMethod').value === 'reference';
+  const workflow = $(reference ? 'recreateReferenceWorkflow' : 'imageWorkflow').value;
+  return {...modeModels.describe, llm_vision_override: replayVision,
+    [reference ? 'edit_workflow' : 'workflow']: workflow};
 }
-$('generateDescription').onclick = describeAction(false);
-$('recreateImage').onclick = describeAction(true);
+
+function descriptionOptions() {
+  return {realistic_description: $('describeStyle').value === 'realistic', description_notes: $('describeNotes').value.trim()};
+}
+
+async function describePhotoInput() {
+  if (describeReplay) return {replay_input: describeReplay};
+  return {reference_image: await referenceData($('describeImage').files[0])};
+}
+
+$('generateDescription').onclick = guarded(async () => {
+  const input = $('describeImage');
+  requireInput(input.files[0] || describeReplay, input.id, 'Choose a photo first.');
+  const description = $('imageDescription');
+  const previous = description.value;
+  const wasHidden = $('descriptionResult').hidden;
+  const settings = {...describeModelPayload(), ...descriptionOptions(), llm_templates: {...templateDrafts}};
+  input.disabled = $('openRecreation').disabled = true;
+  description.readOnly = true;
+  $('copyDescription').disabled = $('sendDescription').disabled = true;
+  $('descriptionInputs').hidden = true;
+  $('descriptionProgress').hidden = false;
+  $('descriptionStatus').textContent = 'Describing the photo…';
+  $('descriptionResult').hidden = false;
+  displayStream(description, '', true);
+  try {
+    let received = '';
+    const result = await streamApi('describe', {...settings, ...await describePhotoInput(), include_inputs: true},
+      chunk => displayStream(description, received += chunk));
+    displayStream(description, result.description, true);
+    const {llm_templates, ...submitted} = settings;
+    lastDescriptionInputs = {request: {mode: 'describe', ...submitted}, requests: result.requests};
+  } catch (error) {
+    displayStream(description, previous, true);
+    $('descriptionResult').hidden = wasHidden;
+    throw error;
+  } finally {
+    description.readOnly = false;
+    input.disabled = $('openRecreation').disabled = false;
+    $('descriptionProgress').hidden = true;
+    updateDescriptionActions();
+  }
+});
+
+$('recreateImage').onclick = dialogAction('recreateStatus', async () => {
+  const method = $('recreateMethod').value;
+  const picker = method === 'reference' ? 'recreateReferenceWorkflow' : 'imageWorkflow';
+  const workflow = $(picker).value;
+  const control = $('addRecreateWorkflow').hidden ? picker : 'addRecreateWorkflow';
+  requireInput(workflow, control, 'Choose a ComfyUI workflow for recreation.');
+  const description = $('imageDescription').value.trim();
+  if ($('recreateExact').checked && !description) {
+    throw Error('Generate or write a description before using it as the exact prompt.');
+  }
+  const settings = {...describeModelPayload(), ...descriptionOptions(), llm_templates: {...templateDrafts},
+    mode: 'recreate', recreate_method: method, description_override: description, must_keep: $('recreateMustKeep').value.trim(),
+    recreate_exact: $('recreateExact').checked, subjects: subjectNotes('recreateSubjects'),
+    ...readSeed('recreateSeed', 'recreateSeedField'), stream: true,
+    use_negative: $('useNegative').checked, image_instructions: $('imageInstructions').value};
+  $('recreateStatus').textContent = 'Checking the ComfyUI workflow…';
+  $('describeImage').disabled = $('generateDescription').disabled = true;
+  try {
+    const [photo, guides] = await Promise.all([describePhotoInput(), recreateGuides(workflow)]);
+    await api('generate', {...settings, ...photo, ...guides});
+  } finally {
+    $('describeImage').disabled = $('generateDescription').disabled = false;
+  }
+  $('recreateDialog').close();
+  notice('Recreation submitted. Follow it in Queue.');
+  await poll();
+});
 $('copyDescription').onclick = guarded(async () => {
   await navigator.clipboard.writeText($('imageDescription').value);
   notice('Description copied.');
@@ -878,56 +1364,6 @@ $('newWorkflow').onclick=()=>{loadWorkflow();$('workflowFileButton').focus();};
 $('workflowFileButton').onclick = () => openFileImport('workflow');
 $('savedWorkflow').onchange=()=>loadWorkflow($('savedWorkflow').value);
 $('inspectWorkflow').onclick=guarded(async()=>inspect());
-$('promptPreset').onchange = () => {
-  const selected = $('promptPreset').value;
-  if (selected === 'custom') {
-    showSelectedPromptPreset();
-    $('workflowInstructions').focus();
-    return;
-  }
-  const kind = $('workflowKind').value;
-  const instructions = $('workflowInstructions').value;
-  instructionsBeforePreset = {instructions, id: promptStyle({kind, instructions}).id};
-  $('workflowInstructions').value = allPromptPresets(kind).find(item => item.id === selected)?.instructions || '';
-  $('promptPresetStatus').textContent = 'Style selected. Save the workflow to keep it.';
-  $('undoPromptPreset').hidden = $('promptPresetStatus').hidden = false;
-  showSelectedPromptPreset();
-};
-$('workflowInstructions').oninput = () => refreshPromptPresets();
-$('undoPromptPreset').onclick = () => {
-  if (instructionsBeforePreset === null) return;
-  $('workflowInstructions').value = instructionsBeforePreset.instructions;
-  refreshPromptPresets(instructionsBeforePreset.id);
-  instructionsBeforePreset = null;
-  $('promptPresetStatus').textContent = 'Previous instructions restored.';
-  $('undoPromptPreset').hidden = true;
-};
-$('openPromptPreset').onclick = guarded(() => {
-  requireInput($('workflowInstructions').value.trim(), 'workflowInstructions', 'Write prompt instructions before saving a preset.');
-  $('promptPresetName').value = '';
-  $('promptPresetDialogStatus').textContent = '';
-  $('promptPresetDialog').showModal();
-});
-$('savePromptPreset').onclick = dialogAction('promptPresetDialogStatus', async () => {
-  const name = $('promptPresetName').value.trim();
-  const instructions = $('workflowInstructions').value.trim();
-  const kind = $('workflowKind').value;
-  requireInput(name, 'promptPresetName', 'Give the preset a name.');
-  requireInput(instructions, 'workflowInstructions', 'Write the prompt rules before saving a preset.');
-  if (allPromptPresets(kind).some(item => item.name.toLowerCase() === name.toLowerCase())) {
-    requireInput(false, 'promptPresetName', 'A preset with that name already exists. Choose a different name.');
-  }
-  const preset = {id: crypto.randomUUID(), name, kind, instructions};
-  const next = {...config, custom_prompt_presets: [...(config.custom_prompt_presets || []), preset]};
-  await api('config', next);
-  config = next;
-  $('workflowInstructions').value = instructions;
-  refreshPromptPresets(preset.id);
-  $('promptPresetName').value = '';
-  $('promptPresetDialog').close();
-  $('promptPresetStatus').textContent = 'Preset saved. Save the workflow to use it here.';
-  $('promptPresetStatus').hidden = false;
-});
 $('workflowKind').onchange = () => {
   if ($('workflowDetails').hidden) return;
   try { inspect(); } catch (error) { notice(error.message, 'error'); }
@@ -958,16 +1394,13 @@ $('workflowFile').onchange=async()=>{
     if (preset) {
       $('workflowName').value = preset.name || file.name.replace(/\.json$/i,'');
       if (presetKind) $('workflowKind').value = presetKind;
-      $('workflowInstructions').value = preset.instructions || '';
       draftBindings = {...preset.bindings};
       workflowModelDraft = Object.fromEntries(modelFields.map(field => [field, preset[field] || '']));
       refreshModelSelectors();
     } else if (!$('workflowName').value) {
       $('workflowName').value = file.name.replace(/\.json$/i,'');
     }
-    resetPromptPresetDraft();
     inspect(preset?.output_node ?? (editing ? $('outputNode').value : ''));
-    if (preset) refreshPromptPresets(preset.prompt_preset);
     importStatus('ready', file.name);
     $('fileImportDialog').close();
   } catch(e) {
@@ -976,11 +1409,30 @@ $('workflowFile').onchange=async()=>{
     $('chooseImportFile').disabled = false;
   }
 };
+$('checkWorkflow').onclick = guarded(async () => {
+  const name = $('workflowName').value.trim();
+  const graph = graphValue();
+  const content = element('div');
+  const status = element('p', 'Checking nodes and model files…');
+  status.setAttribute('role', 'status');
+  content.append(status);
+  showResultDialog(name ? `Check setup for ${name}` : 'Check workflow setup', content);
+  try {
+    const {available, issues} = await api('workflow-check', {name, graph});
+    if (!available) status.textContent = 'ComfyUI’s node and model list is unavailable. You can still try generating.';
+    else if (issues.length) {
+      status.textContent = `${issues.length} ${issues.length === 1 ? 'issue needs' : 'issues need'} attention.`;
+      const list = element('ul');
+      list.append(...issues.map(issue => element('li', issue)));
+      content.append(list);
+    } else status.textContent = 'ComfyUI found all node types and the model files this check covers.';
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
 $('saveWorkflow').onclick=guarded(async()=>{
   const p=profile();const id=editing || crypto.randomUUID();const next={...config,workflows:{...config.workflows,[id]:p}};
   await api('config',next);config=next;editing=id;refresh();$('savedWorkflow').value=id;
-  resetPromptPresetDraft();
-  refreshPromptPresets(p.prompt_preset);
   if (p.kind === 'edit') {
     $('editWorkflow').value = $('recreateReferenceWorkflow').value = id;
   } else {
@@ -998,19 +1450,6 @@ $('exportWorkflow').onclick=guarded(async()=>{const blob=new Blob([JSON.stringif
 
 const templateNames = {image: 'Write the image prompt', video: 'Write the motion prompt',
   describe: 'Describe the uploaded image', edit: 'Write the revision prompt'};
-let descriptionPreviewRequest = 0;
-async function refreshDescriptionPrompt() {
-  if (!$('describeInstructions').open || !config) return;
-  const request = ++descriptionPreviewRequest;
-  try {
-    const response = await api('prompt-preview', {kind: 'describe', realistic_description: $('realisticDescription').checked,
-      llm_templates: Object.hasOwn(templateDrafts, 'describe') ? {describe: templateDrafts.describe} : {}});
-    if (request === descriptionPreviewRequest) $('describePromptText').textContent = response.prompt;
-  } catch (error) {
-    if (request === descriptionPreviewRequest) $('describePromptText').textContent = error.message;
-  }
-}
-$('describeInstructions').ontoggle = refreshDescriptionPrompt;
 function loadLlmTemplate() {
   const kind = $('llmStep').value;
   $('llmTemplate').value = templateDrafts[kind] ?? config.llm_templates?.[kind] ?? builtinTemplates[kind];
@@ -1025,15 +1464,16 @@ function openLlmEditor(source) {
   const steps = source === 'edit' ? ['edit'] : source === 'describe' ? ['describe'] : source === 'recreate' ? ['image']
     : mode === 'chain' ? ['image', 'video'] : mode === 'video' ? ['video'] : ['image'];
   options($('llmStep'), steps.map(kind => [kind, templateNames[kind]]));
+  $('llmStep').closest('label').hidden = steps.length < 2;
   $('llmStep').selectedIndex = 0;
   loadLlmTemplate();
   $('llmEditor').showModal();
+  if (source === 'describe') $('previewLlmPrompt').click();
 }
 document.querySelectorAll('[data-llm-editor]').forEach(button => {
   button.onclick = () => openLlmEditor(button.dataset.llmEditor);
 });
 $('closeLlmEditor').onclick = () => $('llmEditor').close();
-$('llmEditor').addEventListener('close', refreshDescriptionPrompt);
 $('llmStep').onchange = loadLlmTemplate;
 $('llmTemplate').oninput = () => {
   templateDrafts[$('llmStep').value] = $('llmTemplate').value;
@@ -1059,18 +1499,23 @@ $('saveLlmTemplate').onclick = guarded(async () => {
 $('previewLlmPrompt').onclick = guarded(async () => {
   const kind = $('llmStep').value;
   const idea = kind === 'edit' ? $('revisionFeedback').value.trim()
-    : mode === 'describe' && kind === 'image' ? '[Description from your uploaded image]' : $('idea').value.trim();
+    : mode === 'describe' && kind === 'image' ? $('imageDescription').value.trim() || '[Description from your uploaded image]' : $('idea').value.trim();
   const referenceRecreation = mode === 'describe' && kind === 'image' && $('recreateMethod').value === 'reference';
   const workflowField = kind === 'video' ? 'video_workflow' : kind === 'edit' || referenceRecreation ? 'edit_workflow' : 'workflow';
   const workflow = $(referenceRecreation ? 'recreateReferenceWorkflow' : kind === 'video' ? 'videoWorkflow'
     : kind === 'edit' ? 'editWorkflow' : 'imageWorkflow').value;
   const template = $('llmTemplate').value;
   try {
-    const result = await api('prompt-preview', {
+    const result = await api('prompt-preview', kind === 'describe' ? {
+      kind, ...descriptionOptions(), llm_templates: {describe: template},
+    } : {
       kind, idea, [workflowField]: workflow, llm_templates: {[kind]: template}, llm_vision_override: replayVision,
       ...modeModels[kind === 'edit' ? 'edit' : mode],
+      use_original_prompt: kind === 'video' && originalAnimationSelected(),
       use_negative: $('useNegative').checked, image_instructions: $('imageInstructions').value,
-      video_instructions: $('videoInstructions').value, realistic_description: $('realisticDescription').checked,
+      subjects: subjectNotes(mode === 'describe' ? 'recreateSubjects' : 'createSubjects'),
+      must_keep: mode === 'describe' ? $('recreateMustKeep').value.trim() : '',
+      video_instructions: $('videoInstructions').value,
       ...referenceSelection(kind === 'edit' ? revisionSource : kind === 'video' && mode === 'video' ? resultReference : null),
       attach_image: kind === 'video' && (mode === 'chain' || Boolean(resultReference || $('referenceImage').files[0])),
       image_context: kind === 'video' && mode === 'chain'
@@ -1089,56 +1534,138 @@ $('previewLlmPrompt').onclick = guarded(async () => {
 $('openImagesFolder').onclick = guarded(async () => {
   await api('images-folder', {});
 });
+$('openWorkflowsFolder').onclick = guarded(async () => {
+  await api('workflows-folder', {});
+  notice('Edits are saved to your copies. Use Replace file to import an edited workflow.');
+});
+
+function promptDraftSetup() {
+  const direct = mode === 'video';
+  const kind = direct ? 'video' : 'image';
+  const presets = runPromptPayload();
+  return JSON.stringify({mode, workflow: $(direct ? 'videoWorkflow' : 'imageWorkflow').value,
+    model: modeModels[mode], vision: replayVision, manual: $('manualPrompt').checked,
+    idea: $('idea').value, useOriginal: originalAnimationSelected(), negative: $('useNegative').checked,
+    preset: presets[kind + '_prompt_style'], rules: presets[kind + '_prompt_rules'],
+    extra: $(kind + 'Instructions').value, subjects: direct ? [] : subjectNotes('createSubjects'),
+    template: templateDrafts[kind]});
+}
+
 $('writePrompts').onclick=guarded(async()=>{
   const direct = mode === 'video';
-  const idea = $('idea').value.trim();
-  if (!idea && !(direct && (visionEnabled() || resultReference))) throw Error(direct ? 'Describe the starting image and the motion you want.' : 'Describe your idea first.');
+  const fromOriginal = originalAnimationSelected();
+  const idea = fromOriginal ? '' : $('idea').value.trim();
+  const subjects = direct ? [] : subjectNotes('createSubjects');
+  if (!idea && !subjects.length && !(direct && (visionEnabled() || resultReference))) throw Error(direct ? 'Describe the starting image and the motion you want.' : 'Describe your idea first.');
   const workflow = workflowFor($(direct ? 'videoWorkflow' : 'imageWorkflow').value);
   if (!workflow) throw Error(direct ? 'Choose a video workflow first.' : 'Choose an image workflow first.');
   const negative = $('useNegative').checked;
   const selectedFile = $('referenceImage').files[0];
   const selectedResult = resultReference;
+  const initialSetup = promptDraftSetup();
+  const initialRules = runPromptPayload();
+  const initialModel = {...modeModels[mode]};
+  const initialTemplates = {...templateDrafts};
+  const initialVision = replayVision;
   let request;
   if (direct) {
     if (!selectedFile && !selectedResult) throw Error('Choose a starting image first.');
-    request = {mode, idea, use_negative: negative, video_workflow: $('videoWorkflow').value,
+    request = {mode, idea, use_original_prompt: fromOriginal, use_negative: negative, video_workflow: $('videoWorkflow').value,
       video_instructions: $('videoInstructions').value};
     if (selectedResult) Object.assign(request, referenceSelection(selectedResult));
-    else if (visionEnabled()) request.reference_image = await referenceData();
+    else if (visionEnabled()) request.reference_image = await referenceData(selectedFile);
   } else {
-    request = {idea, workflow: $('imageWorkflow').value, use_negative: negative, image_instructions: $('imageInstructions').value};
+    request = {idea, subjects, workflow: $('imageWorkflow').value, use_negative: negative, image_instructions: $('imageInstructions').value};
   }
   notice('Writing prompts with your local LLM…');
   const draft = $('promptDraft');
   draft.textContent = '';
   draft.hidden = true;
   let r;
+  let received = '';
   try {
-    r = await streamApi('prompts', {...request, ...modeModels[mode], llm_templates: {...templateDrafts}, llm_vision_override: replayVision}, chunk => {
+    r = await streamApi('prompts', {...initialRules, ...request, ...initialModel, llm_templates: initialTemplates, llm_vision_override: initialVision}, chunk => {
       draft.hidden = false;
-      draft.textContent += chunk;
-      draft.scrollTop = draft.scrollHeight;
+      displayStream(draft, received += chunk);
     });
   } finally {
     draft.hidden = true;
-    draft.textContent = '';
+    displayStream(draft, '', true);
   }
-  if (direct !== (mode === 'video') || (direct && (selectedFile !== $('referenceImage').files[0] || selectedResult !== resultReference))) {
+  if ($('create').hidden || initialSetup !== promptDraftSetup() || (direct && (selectedFile !== $('referenceImage').files[0] || selectedResult !== resultReference))) {
     notice('The setup changed while the prompt was being written. Write it again for the current inputs.');
     return;
   }
-  $('positive').value = r.positive;
-  $('negative').value = r.negative;
-  $('manualPrompt').checked = true;
-  syncMode();
-  $('positive').focus();
-  notice('Prompt ready. Edit it here or click Generate.');
+  const columns = element('div', undefined, 'prompt-review-grid');
+  const originalLabel = element('label', fromOriginal ? 'Original image prompt' : 'Your input');
+  const original = element('textarea');
+  Object.assign(original, {rows: 7, readOnly: true, value: fromOriginal
+    ? resultReferencePrompt || 'The starting image was used as the reference.' : [idea, ...subjects].filter(Boolean).join('\n\n')});
+  originalLabel.append(original);
+  const draftLabel = element('label', 'Draft prompt');
+  const edited = element('textarea');
+  Object.assign(edited, {rows: 7, value: r.positive});
+  draftLabel.append(edited);
+  columns.append(originalLabel, draftLabel);
+  const negativeLabel = element('label', 'Negative prompt');
+  const editedNegative = element('textarea');
+  Object.assign(editedNegative, {rows: 2, value: r.negative});
+  const positiveOnly = runPromptPreset(direct ? 'video' : 'image')?.negative_prompt === false;
+  negativeLabel.hidden = !workflow.bindings?.negative || (!r.negative && (!negative || positiveOnly));
+  negativeLabel.append(editedNegative);
+  const status = element('p', '', 'hint');
+  status.setAttribute('role', 'status');
+  const useDraft = resultButton('Use draft', () => {
+    if (!edited.value.trim()) {
+      status.textContent = 'Enter a prompt first.';
+      edited.focus();
+      return;
+    }
+    $('positive').value = edited.value;
+    $('negative').value = editedNegative.value;
+    draftedMessages[direct ? 'video' : 'image'] = r.llm_message || null;
+    $('manualPrompt').checked = true;
+    $('resultDialog').close();
+    syncMode();
+    $('positive').focus();
+    notice('Draft applied. Generate when you’re ready.');
+  }, 'primary');
+  showResultDialog('Review draft prompt', columns, negativeLabel, status, useDraft);
+  edited.focus();
+  notice('Draft ready to review.');
 });
+for (const [input, field] of [['seed', 'seedControl'], ['recreateSeed', 'recreateSeedField'],
+  ['revisionSeed', 'revisionSeedField']]) {
+  const label = document.createElement('label');
+  label.htmlFor = input + 'Mode';
+  label.textContent = 'Seed';
+  const picker = document.createElement('select');
+  picker.id = input + 'Mode';
+  options(picker, [['random', 'Random each run'], ['fixed', 'Fixed seed'], ['workflow', 'Use workflow seed']]);
+  const number = document.createElement('input');
+  Object.assign(number, {id: input, type: 'text', inputMode: 'numeric', maxLength: 20, hidden: true});
+  number.setAttribute('aria-label', 'Fixed seed number');
+  picker.onchange = () => { number.hidden = picker.value !== 'fixed'; };
+  $(field).append(label, picker, number);
+}
+
+function setSeed(input, request = {}) {
+  const picker = $(input + 'Mode');
+  picker.value = request.seed_mode || (request.seed != null ? 'fixed' : 'random');
+  $(input).value = request.seed ?? '';
+  picker.onchange();
+}
+
 function readSeed(input, field) {
-  if ($(field).hidden || $(input).value === '') return undefined;
-  const seed = Number($(input).value);
-  if (!Number.isInteger(seed) || seed < 0 || seed > 4294967295) throw Error('Seed must be an integer from 0 to 4294967295.');
-  return seed;
+  if ($(field).hidden) return {};
+  const seed_mode = $(input + 'Mode').value;
+  if (seed_mode !== 'fixed') return {seed_mode};
+  const seed = $(input).value.trim();
+  if (!/^[0-9]{1,20}$/.test(seed) || BigInt(seed) > 18446744073709551615n) {
+    $(input).focus();
+    throw Error('Enter a fixed seed from 0 to 18446744073709551615.');
+  }
+  return {seed, seed_mode};
 }
 $('generate').onclick=guarded(async()=>{
   if (mode !== 'video') requireInput($('imageWorkflow').value,
@@ -1153,15 +1680,19 @@ $('generate').onclick=guarded(async()=>{
     requireInput(resultReference || $('referenceImage').files[0], 'referenceImage', 'Choose a starting image first.');
   }
   const manual = $('manualPrompt').checked;
-  const p = {mode, idea: $('idea').value.trim(),
-    positive: manual ? $('positive').value.trim() : '', negative: $('negative').value, use_negative: $('useNegative').checked,
+  const fromOriginal = originalAnimationSelected();
+  const p = {mode, idea: fromOriginal ? '' : $('idea').value.trim(), use_original_prompt: fromOriginal,
+    positive: manual ? $('positive').value : '', negative: $('negative').value, use_negative: $('useNegative').checked,
     image_instructions: $('imageInstructions').value, video_instructions: $('videoInstructions').value};
-  if (manual) requireInput(p.positive, 'positive', 'Enter the model prompt first.');
-  else requireInput(p.idea || (mode === 'video' && (visionEnabled() || resultReference)), 'idea', 'Describe what you want first.');
+  if (manual) requireInput(p.positive.trim(), 'positive', 'Enter the model prompt first.');
+  else {
+    p.subjects = mode === 'video' ? [] : subjectNotes('createSubjects');
+    requireInput(p.idea || p.subjects.length || (mode === 'video' && (visionEnabled() || resultReference)), 'idea', 'Describe what you want first.');
+  }
   if ((!manual || mode === 'chain') && connectionResults && connectionResults.LLM !== 'Connected' && !hasModelOverride(mode)) {
     $('setupChecklist').open = true;
     throw Error(mode === 'chain' ? 'Connect your LLM so it can write the motion prompt.'
-      : 'Connect your LLM, or choose Enter the model prompt myself.');
+      : 'Connect your LLM, or choose Use prompt as written.');
   }
   if (mode !== 'video') p.workflow = $('imageWorkflow').value;
   if (mode !== 'image') p.video_workflow = $('videoWorkflow').value;
@@ -1169,46 +1700,99 @@ $('generate').onclick=guarded(async()=>{
     if (resultReference) Object.assign(p, referenceSelection(resultReference));
     else p.reference_image = await referenceData();
   }
-  p.seed = readSeed('seed', 'seedControl');
+  Object.assign(p, readSeed('seed', 'seedControl'));
+  if (manual) p.drafted_llm_message = draftedMessages[mode === 'video' ? 'video' : 'image'];
+  notice('Checking the ComfyUI workflow…');
   await api('generate', {...p, ...modeModels[mode], stream: true, llm_templates: {...templateDrafts}, llm_vision_override: replayVision});
+  notice('Generation submitted. Follow it in Queue.');
   await poll();
 });
-function setResultReference(source, url = '') {
+function setResultReference(source, url = '', originalPrompt = '') {
   resultReference = source;
+  resultReferencePrompt = originalPrompt.trim();
+  useOriginalPrompt = false;
+  draftedMessages.video = null;
   $('referenceUpload').hidden = Boolean(source);
   $('referenceFromResult').hidden = !source;
   $('referenceImage').value = '';
+  $('referenceFileName').textContent = 'PNG, JPEG, or WebP · Up to 10 MB';
   const preview = $('referencePreview');
   preview.hidden = !source;
   if (source) preview.src = url;
   else preview.removeAttribute('src');
+  updateAnimationPromptChoice();
   renderSetup();
+}
+function animateResult(job, asset, index, url) {
+  openTab('create');
+  switchMode('video');
+  setResultReference({job: job.id, asset: index}, url,
+    asset.prompt_context || job.image_prompt || job.description || job.request?.positive || '');
+  $('idea').value = $('positive').value = $('negative').value = '';
+  $('manualPrompt').checked = false;
+  syncMode();
+  $(resultReferencePrompt ? 'useOriginalPrompt' : 'idea').focus();
 }
 function reviseResult(source, url) {
   revisionSource = source;
   $('revisionPreview').src = url;
+  $('revisionPreview').hidden = false;
   $('revisionFeedback').value = '';
-  $('revisionSeed').value = '';
+  $('revisionOptions').open = false;
+  $('manualRevision').checked = false;
+  $('revisionModelPrompt').value = '';
+  $('revisionPromptField').hidden = true;
+  savedRevisionMask = '';
+  setRevisionMask(null);
+  setSeed('revisionSeed');
   $('revisionPanel').hidden = false;
+  renderSetup();
   $('revisionTitle').focus();
 }
+function setRevisionMask(mask) {
+  revisionMask = mask;
+  const active = Boolean(mask || savedRevisionMask);
+  $('drawRevisionMask').textContent = active ? 'Edit mask' : 'Paint edit area';
+  $('clearRevisionMask').hidden = !active;
+  $('revisionMaskStatus').textContent = active ? 'Mask ready' : '';
+}
+$('drawRevisionMask').onclick = guarded(() => openRevisionMask($('revisionPreview').src, revisionMask, savedRevisionMask));
+$('clearRevisionMask').onclick = () => {
+  savedRevisionMask = '';
+  setRevisionMask(null);
+};
+$('manualRevision').onchange = () => {
+  const manual = $('manualRevision').checked;
+  if (manual) $('revisionOptions').open = true;
+  $('revisionPromptField').hidden = !manual;
+  if (manual && !$('revisionModelPrompt').value) $('revisionModelPrompt').value = $('revisionFeedback').value;
+};
 $('generateRevision').onclick = guarded(async () => {
   if (!revisionSource) throw Error('Choose an image to revise first.');
   requireInput($('editWorkflow').value, $('addEditWorkflow').hidden ? 'editWorkflow' : 'addEditWorkflow',
     'Add or select an image edit workflow first.');
   const feedback = $('revisionFeedback').value.trim();
-  requireInput(feedback, 'revisionFeedback', 'Describe what should change first.');
   const manual = $('manualRevision').checked;
+  const exact = manual ? $('revisionModelPrompt').value.trim() : '';
+  if (manual) requireInput(exact, 'revisionModelPrompt', 'Enter an edit prompt.');
+  else requireInput(feedback, 'revisionFeedback', 'Describe what should change first.');
   if (!manual && connectionResults && connectionResults.LLM !== 'Connected' && !hasModelOverride('edit')) {
-    throw Error('Connect your LLM or choose Send these words directly to the edit model.');
+    throw Error('Connect your LLM or choose Use an exact edit prompt.');
   }
+  const mask = {};
+  if ((revisionMask || savedRevisionMask) && workflowFor($('editWorkflow').value)?.bindings?.mask) {
+    mask.mask_mode = 'upload';
+    if (revisionMask) mask.mask_image = await referenceData(revisionMask);
+  }
+  notice('Checking the ComfyUI workflow…');
   await api('generate', {mode: 'edit', ...referenceSelection(revisionSource), edit_workflow: $('editWorkflow').value,
-    idea: feedback, positive: manual ? feedback : '', stream: true, llm_templates: {...templateDrafts}, ...modeModels.edit,
-    seed: readSeed('revisionSeed', 'revisionSeedField'), llm_vision_override: replayVision});
+    idea: feedback, positive: exact, stream: true, llm_templates: {...templateDrafts}, ...modeModels.edit,
+    ...mask, ...readSeed('revisionSeed', 'revisionSeedField'), llm_vision_override: replayVision});
+  notice('Revision submitted. Follow it in Queue.');
   await poll();
 });
 function addImageFallback(container, media, link, actions, url) {
-  const unavailable = 'Preview unavailable. Start ComfyUI and make sure the original image is still in its output folder.';
+  const unavailable = 'This image could not be loaded. Retry after checking that the output file is available.';
   const fallback = document.createElement('div');
   fallback.className = 'preview-unavailable';
   fallback.hidden = true;
@@ -1317,13 +1901,22 @@ function resultMode(job) {
   return job.request?.mode || (job.request?.video_workflow ? (job.request?.workflow ? 'chain' : 'video') : 'image');
 }
 
+function restorePromptPresets(request) {
+  for (const kind of ['image', 'video']) {
+    const fromResult = request[kind + '_prompt_style'];
+    runPromptStyles[kind] = {id: fromResult || 'general', rules: request[kind + '_prompt_rules']};
+  }
+  refreshRunPromptPickers();
+}
+
 async function restoreResult(job) {
   const restored = await api('result-setup', {job: job.id});
   const request = restored.request;
   if (request.mode === 'pipeline') {
-    await loadPipelineResult(job.id, request.graph, restored.pipeline_inputs);
+    await loadPipelineResult(job.id, restored);
     return;
   }
+  restorePromptPresets(request);
   const legacySource = request.source ? resultMediaUrl(request.source.job, request.source.asset) : '';
   const source = restored.saved_input ? {archive: job.id} : request.source;
   const sourceUrl = restored.saved_input ? originalUrl(job.id) : legacySource;
@@ -1342,11 +1935,14 @@ async function restoreResult(job) {
   Object.assign(templateDrafts, request.llm_templates || {});
   $('revisionPanel').hidden = true;
   revisionSource = null;
+  savedRevisionMask = '';
+  setRevisionMask(null);
   setResultReference(null);
   $('describeImage').value = '';
   $('describeImage').onchange();
   $('recreateMethod').value = request.recreate_method || 'text';
-  $('realisticDescription').checked = Boolean(request.realistic_description);
+  $('describeStyle').value = request.realistic_description ? 'realistic' : 'detailed';
+  $('describeNotes').value = request.description_notes || '';
   const createMode = request.mode === 'recreate' ? 'describe' : request.mode === 'edit' ? 'image' : request.mode;
   modeModels[request.mode === 'edit' ? 'edit' : createMode] = Object.fromEntries(modelFields.map(field => [field, request[field] || '']));
   openTab('create');
@@ -1359,26 +1955,47 @@ async function restoreResult(job) {
     if (!$(control).value) problems.push('A previously selected ComfyUI workflow is missing.');
   }
   for (const [id, field] of [['idea', 'idea'], ['positive', 'positive'], ['negative', 'negative'], ['imageInstructions', 'image_instructions'],
-    ['videoInstructions', 'video_instructions'], ['seed', 'seed'], ['recreateSeed', 'seed']]) $(id).value = request[field] ?? '';
-  $('manualPrompt').checked = Boolean(request.positive);
+    ['videoInstructions', 'video_instructions']]) $(id).value = request.mode === 'edit' ? '' : request[field] ?? '';
+  setSeed('seed', request);
+  setSeed('recreateSeed', request);
+  $('manualPrompt').checked = request.mode !== 'edit' && Boolean(request.positive);
+  if (typeof restoreWorkflowOverrides === 'function') restoreWorkflowOverrides(request);
   $('useNegative').checked = request.use_negative !== false;
   const hasSource = Boolean(sourceUrl) && !problems.includes('Choose the original image again.');
   if (request.mode === 'recreate' && restored.saved_input && hasSource) {
     describeReplay = job.id;
-    $('describePreview').src = sourceUrl;
-    $('describePreview').hidden = false;
+    showDescribePhoto(sourceUrl, 'Original photo from this result');
+    $('imageDescription').value = request.description_override || '';
+    $('descriptionResult').hidden = !$('imageDescription').value;
+    $('recreateMustKeep').value = request.must_keep || '';
+    $('recreateExact').checked = request.recreate_exact === true;
+    $('recreateExact').onchange();
+    setSubjectNotes('recreateSubjects', request.subjects || []);
+    savedGuides = restored.guides || [];
+    for (const key of guideKeys) $(key + 'Mode').value = request[key + '_mode'] || '';
+    updateDescriptionActions();
   } else if (request.mode === 'video' && hasSource) {
-    setResultReference(source, sourceUrl);
+    setResultReference(source, sourceUrl, restored.reference_prompt);
+    useOriginalPrompt = Boolean(request.use_original_prompt);
   } else if (request.mode === 'edit') {
     if (hasSource) reviseResult(source, sourceUrl);
-    else $('revisionPanel').hidden = false;
-    $('revisionFeedback').value = request.idea || request.positive || '';
-    $('manualRevision').checked = Boolean(request.positive);
-    $('revisionSeed').value = request.seed ?? '';
+    else {
+      $('revisionPreview').hidden = true;
+      $('revisionPanel').hidden = false;
+    }
+    $('revisionFeedback').value = request.idea || '';
+    $('revisionModelPrompt').value = restored.revision_prompt || request.positive || '';
+    $('manualRevision').checked = Boolean($('revisionModelPrompt').value);
+    $('manualRevision').onchange();
+    setSeed('revisionSeed', request);
+    savedRevisionMask = restored.guides?.includes('mask') && restored.saved_input ? guideUrl(job.id, 'mask') : '';
+    setRevisionMask(null);
   }
+  setSubjectNotes('createSubjects', ['image', 'chain'].includes(request.mode) ? request.subjects || [] : []);
+  draftedMessages[request.mode === 'video' ? 'video' : 'image'] = request.drafted_llm_message || null;
   syncMode();
-  refreshDescriptionPrompt();
-  const control = $(request.mode === 'edit' ? 'revisionTitle' : createMode === 'describe' ? 'describeImage'
+  const control = $(request.mode === 'edit' ? ($('manualRevision').checked ? 'revisionModelPrompt' : 'revisionFeedback')
+    : createMode === 'describe' ? 'describeImage'
     : request.positive ? 'positive' : 'idea');
   control.focus();
   notice(problems.length ? problems.join(' ') : 'Setup restored. Generate when you’re ready.');
@@ -1400,52 +2017,273 @@ function showResultDialog(title, ...content) {
 }
 $('closeResultDialog').onclick = () => $('resultDialog').close();
 
+function renderPipelineStep(panel, entry, data, job, picker) {
+  const names = {text_a: 'First description', text_b: 'Second description', text: 'Text', notes: 'Must-keep details',
+    rules: 'Instructions', image: 'Image', prompt: 'Image prompt', motion: 'Motion prompt', description: 'Scene description',
+    video: 'Video', value: 'Result', negative: 'Negative prompt', image_instructions: 'Image instructions',
+    video_instructions: 'Motion instructions'};
+  const columns = element('div', undefined, 'prompt-review-grid pipeline-step-review');
+  for (const [title, ports] of [['Received', entry.inputs], ['Produced', entry.outputs]]) {
+    const section = element('section');
+    section.append(element('h3', title));
+    for (const [port, value] of Object.entries(ports)) {
+      const field = element('div', undefined, 'input-field');
+      field.append(element('strong', names[port] || port));
+      if (value.from) {
+        const source = data.pipeline_steps[value.from]?.label || value.from;
+        field.append(element('p', `From ${source} · ${names[value.port] || value.port}`, 'hint'));
+      }
+      if (typeof value.text === 'string') field.append(element('pre', value.text || '(empty)'));
+      else if (value.input || value.asset !== undefined) {
+        const video = (value.port || port) === 'video';
+        const media = element(video ? 'video' : 'img');
+        media.src = value.input ? `/api/pipeline-image/${job.id}/${value.input}` : resultMediaUrl(job.id, value.asset);
+        if (video) Object.assign(media, {controls: true, preload: 'metadata'});
+        else media.alt = 'Image at this step';
+        media.onerror = () => media.replaceWith(element('p', 'Preview unavailable.', 'hint'));
+        field.append(media);
+      } else field.append(element('p', 'Preview unavailable.', 'hint'));
+      section.append(field);
+    }
+    if (!Object.keys(ports).length) section.append(element('p', title === 'Produced' ? 'No output recorded.' : 'No connected input.', 'hint'));
+    columns.append(section);
+  }
+  panel.append(columns);
+  const requests = element('div', undefined, 'row');
+  data.requests.forEach((request, index) => {
+    if (request.node === entry.node) requests.append(resultButton(`View ${request.kind === 'llm' ? 'LLM' : 'ComfyUI'} request`, () => {
+      picker.value = String(index + 1);
+      picker.onchange();
+      picker.focus();
+    }, 'llm-editor-link'));
+  });
+  if (requests.childElementCount) panel.append(requests);
+}
+
+function renderInputViewer(viewer, data, job, localImage, selected = '') {
+  const entries = [{kind: 'source', label: 'Your input', payload: data.request}, ...data.requests];
+  const label = element('label', 'Step');
+  const picker = element('select');
+  const panel = element('div', undefined, 'input-step');
+  const names = {source: 'Your input', llm: 'LLM', upload: 'ComfyUI image upload', comfy: 'ComfyUI workflow'};
+  label.append(picker);
+  const choices = entries.map((entry, index) => {
+    const prefix = job?.pipeline_records?.[entry.node]?.label;
+    const detail = entry.kind === 'llm' ? entry.label : entry.model;
+    const name = index ? [prefix, names[entry.kind], detail].filter(Boolean).join(' · ') : 'Your input';
+    return [String(index), index ? `${index}. ${name}` : name];
+  });
+  options(picker, choices.slice(0, 1));
+  const nodes = Object.entries(data.pipeline_steps || {});
+  if (nodes.length) {
+    const group = element('optgroup');
+    group.label = 'Pipeline steps';
+    for (const [node, step] of nodes) {
+      group.append(new Option(step.label, String(entries.length)));
+      entries.push({kind: 'node', node, ...step});
+    }
+    picker.append(group);
+  }
+  if (choices.length > 1) {
+    const group = element('optgroup');
+    group.label = 'Requests sent';
+    for (const [id, name] of choices.slice(1)) group.append(new Option(name, id));
+    picker.append(group);
+  }
+  if (selected && entries[selected]) picker.value = selected;
+  label.hidden = entries.length < 2;
+  picker.onchange = () => {
+    viewer.dataset.step = picker.value;
+    const entry = entries[Number(picker.value)];
+    const payload = entry.payload || {};
+    panel.replaceChildren();
+    if (entry.kind === 'node') {
+      renderPipelineStep(panel, entry, data, job, picker);
+      return;
+    }
+
+    const fields = [];
+    if (entry.kind === 'llm') {
+      if (payload.prompt !== undefined) fields.push(['Prompt sent', payload.prompt]);
+      const roles = {system: 'System instructions', user: 'User message', assistant: 'Assistant message', developer: 'Developer instructions'};
+      for (const message of payload.messages || []) {
+        const content = typeof message.content === 'string' ? message.content
+          : Array.isArray(message.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
+        if (content) fields.push([roles[message.role] || message.role, content]);
+      }
+    } else if (entry.kind === 'source') {
+      for (const [key, name] of [['idea', 'Your idea'], ['positive', 'Exact prompt'], ['negative', 'Negative prompt'],
+        ['description_override', 'Image description'], ['description_notes', 'Extra notes for the vision model'],
+        ['image_prompt_rules', 'Image prompt instructions'], ['video_prompt_rules', 'Video prompt instructions'],
+        ['image_instructions', 'Extra image instructions'], ['video_instructions', 'Extra motion instructions'],
+        ['must_keep', 'Details to keep'], ['subjects', 'Subject notes']]) {
+        if (payload[key]?.length) fields.push([name, payload[key]]);
+      }
+      for (const node of payload.graph?.nodes || []) {
+        for (const [key, name] of [['text', 'Text'], ['notes', 'Notes'], ['rules', 'Instructions']]) {
+          if (node[key]) fields.push([`${node.label || node.id} · ${name}`, node[key]]);
+        }
+      }
+    } else if (entry.kind === 'comfy') {
+      const mappedNames = {positive: 'Positive prompt', negative: 'Negative prompt', image: 'Starting image filename',
+        mask: 'Mask filename', pose: 'Pose reference filename', depth: 'Depth reference filename', seed: 'Seed'};
+      for (const [key, value] of Object.entries(entry.mapped || {})) fields.push([mappedNames[key] || key, value]);
+    }
+    if (entry.route) panel.append(element('p', [entry.model, `POST ${entry.route}`].filter(Boolean).join(' · '), 'hint input-route'));
+    if (entry.attachment) {
+      const file = entry.attachment.file;
+      const url = file && job ? `/api/input-image/${job.id}/${file}` : localImage;
+      const figure = element('figure', undefined, 'input-attachment');
+      const format = entry.attachment.mime?.split('/')[1]?.toUpperCase();
+      const title = format ? `Attached image · ${format}` : 'Attached image';
+      if (url) {
+        const photo = element('img');
+        photo.src = url;
+        photo.alt = 'Image sent with this request';
+        photo.onerror = () => photo.replaceWith(element('p', 'Image preview unavailable.', 'hint'));
+        figure.append(photo);
+      } else figure.append(element('p', 'Image preview unavailable for this request.', 'hint'));
+      figure.append(element('figcaption', title));
+      panel.append(figure);
+    }
+    for (const [name, value] of fields) {
+      const section = element('section', undefined, 'input-field');
+      const text = Array.isArray(value) ? value.join('\n') : String(value ?? '');
+      if (!text && entry.kind !== 'comfy') continue;
+      section.append(element('h3', name), element('pre', text || '(empty)'));
+      panel.append(section);
+    }
+    if (!fields.length && entry.kind === 'source' && !data.requests.length) {
+      panel.append(element('p', 'The request details will appear as each step sends its inputs.', 'hint'));
+    }
+    const raw = element('details', undefined, 'input-json');
+    const rawText = element('pre', entry.json || JSON.stringify(payload, null, 2), 'prompt-preview');
+    rawText.tabIndex = 0;
+    raw.append(element('summary', entry.kind === 'source' ? 'All submitted settings' : 'Request data'), rawText);
+    panel.append(raw);
+  };
+  viewer.replaceChildren(label, panel);
+  if (data.legacy) viewer.prepend(element('p', 'This older result has a partial record of what was sent.', 'hint'));
+  picker.onchange();
+}
+
+function openGenerationInputs(job) {
+  const viewer = element('div', undefined, 'input-viewer');
+  const status = element('p', '', 'hint');
+  status.setAttribute('role', 'status');
+  const refresh = resultButton('Refresh', async () => {
+    refresh.disabled = true;
+    status.textContent = 'Loading inputs…';
+    try {
+      const inputs = await api('result-inputs', {job: job.id});
+      renderInputViewer(viewer, inputs, job, '', viewer.dataset.step);
+      status.textContent = '';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      refresh.disabled = false;
+    }
+  });
+  refresh.hidden = !['queued', 'running'].includes(job.state);
+  showResultDialog('Generation inputs', viewer, refresh, status);
+  refresh.onclick();
+}
+
+$('descriptionInputs').onclick = () => {
+  if (!lastDescriptionInputs) return;
+  const viewer = element('div', undefined, 'input-viewer');
+  renderInputViewer(viewer, lastDescriptionInputs, null, $('describePreview').src, '1');
+  showResultDialog('Description inputs', viewer);
+};
+
 function openResultWorkflow(job) {
   const hint = document.createElement('p');
-  hint.textContent = 'Choose a stage. GenTool downloads the exact graph it submitted and opens ComfyUI. Drag the downloaded JSON onto the ComfyUI canvas to load it.';
+  hint.textContent = 'Download the workflow JSON, then drag it onto the ComfyUI canvas to load it.';
   const actions = document.createElement('div');
   actions.className = 'editor-actions';
+  const status = document.createElement('p');
+  status.className = 'hint';
+  status.setAttribute('role', 'status');
+  const choices = document.createElement('select');
+  const label = document.createElement('label');
+  label.textContent = 'Workflow stage';
+  label.append(choices);
+  const download = document.createElement('a');
+  download.textContent = 'Download workflow JSON';
+  download.className = 'secondary-link';
+  download.hidden = true;
+  const open = document.createElement('a');
+  open.textContent = 'Open ComfyUI in a new tab';
+  open.className = 'secondary-link';
+  open.target = '_blank';
+  open.rel = 'noopener';
+  function setAddress(value) {
+    open.hidden = true;
+    try {
+      const address = new URL(value);
+      if (['http:', 'https:'].includes(address.protocol)) {
+        open.href = address.href;
+        open.hidden = false;
+      }
+    } catch {}
+  }
+  setAddress(job.comfy_url || config.comfy_url);
   const stages = job.comfy_stages?.length ? job.comfy_stages : ['history'];
   const names = {workflow: 'Image workflow', video_workflow: 'Video workflow', edit_workflow: 'Image-to-image workflow',
     history: 'Workflow from ComfyUI history'};
   for (const stage of stages) {
     const [node, field] = stage.split('.');
-    const stageLabel = field ? `${job.pipeline_records?.[node]?.label || 'Node'} · ${names[field] || 'Workflow'}` : names[stage];
-    actions.append(resultButton(stageLabel, guarded(async () => {
-      const tab = window.open('about:blank', '_blank');
-      if (tab) tab.opener = null;
-      try {
-        const workflow = await api('result-workflow', {job: job.id, stage});
-        const address = new URL(workflow.comfy_url);
-        if (!['http:', 'https:'].includes(address.protocol)) throw Error('Enter a valid ComfyUI URL in Settings.');
-        const blob = new Blob([JSON.stringify(workflow.graph, null, 2)], {type: 'application/json'});
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `gentool-${job.id}-${stage.replace('_workflow', '')}.json`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        if (tab) tab.location = address.href;
-        else {
-          const open = document.createElement('a');
-          open.href = address.href;
-          open.target = '_blank';
-          open.rel = 'noopener';
-          open.textContent = 'Open ComfyUI';
-          hint.after(open);
-        }
-      } catch (error) {
-        tab?.close();
-        hint.textContent = error.message;
-      }
-    })));
+    const stageLabel = field ? `${job.pipeline_records?.[node]?.label || 'Node'} · ${names[field] || 'Workflow'}`
+      : names[stage] || 'Workflow';
+    choices.add(new Option(stageLabel, stage));
   }
-  showResultDialog('Open in ComfyUI', hint, actions);
+  label.hidden = stages.length === 1;
+  actions.append(open, download);
+  const dialog = $('resultDialog');
+  let objectUrl;
+  let requestId = 0;
+  function releaseDownload() {
+    download.hidden = true;
+    download.removeAttribute('href');
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = undefined;
+  }
+  dialog.addEventListener('close', () => {
+    requestId++;
+    releaseDownload();
+  }, {once: true});
+  async function loadStage() {
+    const id = ++requestId;
+    const stage = choices.value;
+    releaseDownload();
+    status.textContent = 'Looking up the submitted workflow…';
+    try {
+      const workflow = await api('result-workflow', {job: job.id, stage});
+      if (id !== requestId || !dialog.open) return;
+      setAddress(workflow.comfy_url);
+      objectUrl = URL.createObjectURL(new Blob([JSON.stringify(workflow.graph, null, 2)], {type: 'application/json'}));
+      download.href = objectUrl;
+      download.download = `gentool-${job.id}-${stage.replace('_workflow', '')}.json`;
+      download.hidden = false;
+      status.textContent = open.hidden ? 'Set a valid ComfyUI URL in Settings to open the editor from GenTool.' : '';
+    } catch (error) {
+      if (id === requestId && dialog.open) status.textContent = 'Could not retrieve the workflow. ' + error.message;
+    }
+  }
+  choices.onchange = loadStage;
+  showResultDialog('Open in ComfyUI', hint, label, actions, status);
+  loadStage();
 }
 
 function confirmDeleteResult(job) {
+  confirmDeleteResults([job]);
+}
+
+function confirmDeleteResults(jobs, deleted) {
+  const plural = jobs.length > 1;
   const hint = document.createElement('p');
-  hint.textContent = 'Delete this result, its saved reference, and its generated files from this PC? This cannot be undone.';
+  hint.textContent = plural ? `Permanently delete ${jobs.length} results, including all generated files and saved references from each run?`
+    : 'Delete this result, its saved reference, and its generated files from this PC? This cannot be undone.';
   const status = document.createElement('p');
   status.className = 'hint';
   status.setAttribute('role', 'status');
@@ -1457,40 +2295,46 @@ function confirmDeleteResult(job) {
     $('comfyOutputDir').closest('details').open = true;
     $('comfyOutputDir').focus();
   });
-  settings.hidden = !job.assets?.some(asset => !(asset.type === 'temp' ? config.comfy_temp_dir : config.comfy_output_dir));
+  settings.hidden = !jobs.some(job => job.assets?.some(asset => !(asset.type === 'temp' ? config.comfy_temp_dir : config.comfy_output_dir)));
   actions.append(resultButton('Cancel', () => $('resultDialog').close()),
     resultButton('Permanently delete', guarded(async () => {
       try {
-        await api('delete-result', {job: job.id, confirmed: true});
-        for (const id of Object.keys(archivedProfiles)) if (id.startsWith('result:' + job.id + ':')) delete archivedProfiles[id];
-        if (describeReplay === job.id) $('describeImage').onchange();
-        if (resultReference?.archive === job.id || resultReference?.job === job.id) setResultReference(null);
-        if (revisionSource?.archive === job.id || revisionSource?.job === job.id) {
-          revisionSource = null;
-          $('revisionPanel').hidden = true;
+        await api('delete-results', {jobs: jobs.map(job => job.id), confirmed: true});
+        for (const {id: jobId} of jobs) {
+          for (const id of Object.keys(archivedProfiles)) if (id.startsWith('result:' + jobId + ':')) delete archivedProfiles[id];
+          if (describeReplay === jobId) $('describeImage').onchange();
+          if (resultReference?.archive === jobId || resultReference?.job === jobId) setResultReference(null);
+          if (revisionSource?.archive === jobId || revisionSource?.job === jobId) $('cancelRevision').click();
         }
         refresh();
         $('resultDialog').close();
         await poll();
-        notice('Result permanently deleted.');
+        deleted?.();
+        notice(plural ? `${jobs.length} results permanently deleted.` : 'Result permanently deleted.');
       } catch (error) {
         status.textContent = error.message;
       }
     }), 'danger'), settings);
-  showResultDialog('Delete result?', hint, actions, status);
+  showResultDialog(plural ? 'Delete selected results?' : 'Delete result?', hint, actions, status);
 }
 
 function resultPrompts(job) {
   if (job.request?.mode === 'pipeline') {
     const records = Object.entries(job.pipeline_records || {}).map(([key, record]) => [
-      key, record.label, [
+      'pipeline-step-' + key, record.label, [
         record.description && 'Description\n' + record.description,
-        (record.revision_prompt || record.image_prompt) && 'Image prompt\n' + (record.revision_prompt || record.image_prompt),
+        record.revision_original_prompt && 'Original prompt\n' + record.revision_original_prompt,
+        record.revision_edit_request && 'User edit request\n' + record.revision_edit_request,
+        record.revision_prompt && `New prompt · ${wordCountLabel(record.revision_prompt)}\n${record.revision_prompt}`,
+        !record.revision_prompt && record.image_prompt &&
+          `Image prompt · ${wordCountLabel(record.image_prompt)}\n${record.image_prompt}`,
         record.image_negative && 'Negative prompt\n' + record.image_negative,
-        record.video_prompts?.positive && 'Video prompt\n' + record.video_prompts.positive,
+        record.video_prompts?.positive &&
+          `Video prompt · ${wordCountLabel(record.video_prompts.positive)}\n${record.video_prompts.positive}`,
         record.video_prompts?.negative && 'Video negative prompt\n' + record.video_prompts.negative,
         record.description_prompt && 'Vision instructions\n' + record.description_prompt,
         record.combine_prompt && 'Consolidation instructions\n' + record.combine_prompt,
+        record.video_llm_message?.text && 'Message to video LLM\n' + record.video_llm_message.text,
       ].filter(Boolean).join('\n\n')
     ]);
     const outputs = (job.pipeline_outputs || []).filter(output => output.text)
@@ -1498,32 +2342,98 @@ function resultPrompts(job) {
     return [...outputs, ...records].filter(([, , text]) => text);
   }
   const request = job.request || {};
+  if (request.mode === 'edit') return [
+    ['revision-original', 'Original prompt', job.revision_original_prompt || 'No original prompt was saved.'],
+    ['revision-request', 'User edit request', job.revision_edit_request || request.idea || 'No edit request was saved.'],
+    ['revision-new', 'New prompt', job.revision_prompt || request.positive || 'No new prompt was saved.'],
+  ];
   const videoOnly = request.mode === 'video' ||
     (!request.mode && !request.workflow && !job.image_prompt && Boolean(job.video_prompts));
   const image = videoOnly ? '' : (job.revision_prompt || job.image_prompt || request.positive || '').trim();
   const video = (job.video_prompts?.positive || (videoOnly ? request.positive : '') || '').trim();
   const idea = (request.idea || '').trim();
   return [
-    ['image', request.mode === 'edit' ? 'Edit prompt' : request.mode === 'recreate' && !job.description ? 'Image description' : 'Image prompt', image, job.image_negative],
+    ['image', request.mode === 'recreate' && !job.description ? 'Image description' : 'Image prompt', image, job.image_negative],
     ['video', 'Video prompt', video, job.video_prompts?.negative],
-    ['idea', job.description ? 'Image description' : 'Your idea', job.description || (idea !== image && idea !== video ? idea : '')],
+    ['idea', 'Your idea', idea],
+    ['description', 'Image description', job.description],
+    ['subjects', 'Subject notes', request.subjects?.join('\n\n')],
+    ['must-keep', 'Details to keep', request.must_keep],
     ['description-instructions', 'Vision model instructions', job.description_prompt],
+    ['video-message', 'Message to video LLM', job.video_llm_message?.text],
   ].filter(([, , value]) => value);
+}
+
+function resultProfileRows(job) {
+  const request = job.request || {};
+  const rows = [];
+  const workflows = {workflow: 'ComfyUI image workflow', edit_workflow: 'ComfyUI image-to-image workflow',
+    video_workflow: 'ComfyUI video workflow'};
+  for (const [key, label] of Object.entries(workflows)) {
+    if (job.workflow_names?.[key]) rows.push([label, job.workflow_names[key]]);
+    else if (workflowFor(request[key])?.name) rows.push([label + ' (current name)', workflowFor(request[key]).name]);
+  }
+  for (const [stage, seeds] of Object.entries(job.render_seeds || {})) {
+    const node = job.pipeline_records?.[stage.split('.')[0]]?.label;
+    const type = stage.endsWith('video_workflow') ? 'Video' : 'Image';
+    rows.push([(node ? node + ' · ' : '') + type + ' seed', seeds.join(', ')]);
+  }
+  if (!job.render_seeds && Number.isInteger(request.seed)) rows.push(['Requested seed', request.seed]);
+  for (const [stage, ratios] of Object.entries(job.render_aspect_ratios || {})) {
+    const node = job.pipeline_records?.[stage.split('.')[0]]?.label;
+    const type = stage.endsWith('video_workflow') ? 'Video' : 'Image';
+    rows.push([(node ? node + ' · ' : '') + type + ' aspect ratio', ratios.join(', ')]);
+  }
+  for (const [stage, models] of Object.entries(job.render_models || {})) {
+    const node = job.pipeline_records?.[stage.split('.')[0]]?.label;
+    const type = stage.endsWith('video_workflow') ? 'Video' : 'Image';
+    for (const model of models) rows.push([(node ? node + ' · ' : '') + type + ' · ' + model.label, model.current]);
+  }
+  for (const [stage, stack] of Object.entries(job.render_loras || {})) {
+    const node = job.pipeline_records?.[stage.split('.')[0]]?.label;
+    const label = stage.endsWith('video_workflow') ? 'Video LoRAs' : 'Image LoRAs';
+    rows.push([node ? node + ' · ' + label : label, stack.length
+      ? stack.map(item => item.lora_name + ' · Model ' + item.strength_model +
+        (item.strength_clip == null ? '' : ' · CLIP ' + item.strength_clip)).join('\n')
+      : 'None']);
+  }
+  const addModels = (record, prefix = '') => {
+    for (const [label, value] of [['Image LLM', record.image_llm_message?.profile],
+      ['Vision LLM', record.description_llm_profile], ['Combine LLM', record.combine_llm_profile],
+      ['Video LLM', record.video_llm_message?.profile]]) {
+      if (value) rows.push([prefix + label, value]);
+    }
+  };
+  addModels(job);
+  for (const record of Object.values(job.pipeline_records || {})) {
+    for (const workflow of record.workflows || []) rows.push([record.label + ' · ComfyUI workflow', workflow]);
+    addModels(record, record.label + ' · ');
+  }
+  if (!job.image_llm_message && !job.video_llm_message && !job.description_llm_profile) {
+    for (const [key, label] of [['model_profile', 'LLM profile'], ['text_model', 'Text LLM profile'], ['vision_model', 'Vision LLM profile']]) {
+      const id = request[key];
+      if (id) rows.push([label + ' selected', config?.model_profiles?.[id]?.name || 'Saved profile unavailable']);
+      if (key === 'model_profile' && id) break;
+    }
+  }
+  return rows;
 }
 
 function renderResultPrompts(job, previous, namespace = 'result') {
   const prompts = resultPrompts(job);
+  const profiles = resultProfileRows(job);
+  if (profiles.length) prompts.push(['profiles', 'Profiles & workflows', '']);
   if (!prompts.length) return null;
   const details = document.createElement('details');
   details.className = 'job-prompts';
   details.dataset.job = job.id;
   details.open = previous?.open ?? (job.state === 'running');
   const summary = document.createElement('summary');
-  summary.textContent = 'Prompts';
+  summary.textContent = 'Metadata';
   const tablist = document.createElement('div');
   tablist.className = 'result-prompt-tabs';
   tablist.setAttribute('role', 'tablist');
-  tablist.setAttribute('aria-label', 'Prompts used for this result');
+  tablist.setAttribute('aria-label', 'Result metadata');
   details.append(summary, tablist);
   const entries = prompts.map(([key, label, value, negative]) => {
     const tab = document.createElement('button');
@@ -1536,13 +2446,28 @@ function renderResultPrompts(job, previous, namespace = 'result') {
     panel.setAttribute('role', 'tabpanel');
     panel.setAttribute('aria-labelledby', tab.id);
     panel.tabIndex = 0;
-    const prompt = document.createElement('p');
-    prompt.textContent = value;
-    panel.append(prompt);
+    if (key === 'profiles') {
+      const list = element('dl', undefined, 'gallery-meta');
+      for (const [name, detail] of profiles) list.append(element('dt', name), element('dd', detail));
+      panel.append(list);
+    } else {
+      if (key === 'image' || key === 'video') panel.append(element('p', wordCountLabel(value), 'hint prompt-word-count'));
+      if (key === 'video-message' && job.video_llm_message.image_attached) {
+        panel.append(element('p', 'The starting image was attached to this message.', 'hint'));
+      }
+      panel.append(element('p', value));
+      if (key === 'image' && resultMode(job) !== 'edit' && typeof applyImagePrompt === 'function') {
+        const actions = element('div', undefined, 'job-frame-toolbar');
+        actions.append(resultButton('Use this prompt', () => applyImagePrompt(value, negative, job)),
+          resultButton('Ask the LLM', () => openPromptAssistant(value, job.request?.workflow)),
+          resultButton('Remix prompt', () => openPromptAssistant(value, job.request?.workflow, 'remix')));
+        panel.append(actions);
+      }
+    }
     if (negative) {
       const omitted = document.createElement('p');
       const heading = document.createElement('strong');
-      heading.textContent = 'Negative prompt';
+      heading.textContent = 'Negative prompt · ' + wordCountLabel(negative);
       omitted.append(heading, '\n' + negative);
       panel.append(omitted);
     }
@@ -1575,7 +2500,8 @@ function renderResultPrompts(job, previous, namespace = 'result') {
       select(moves[event.key], true);
     };
   });
-  const initialTab = previous?.tab || (job.state === 'running' && job.description ? 'idea' : '');
+  const initialTab = previous?.tab || (job.request?.use_original_prompt && job.state === 'running' ? 'video-message'
+    : job.state === 'running' && job.description ? 'description' : '');
   select(Math.max(0, entries.findIndex(item => item.key === initialTab)));
   return details;
 }
@@ -1585,17 +2511,18 @@ function renderLiveJob(running) {
   const progress = $('generationProgress');
   const fill = $('generationProgressFill');
   const draft = $('generationDraft');
+  const cancel = $('cancelGeneration');
   wrap.hidden = !running;
   draft.hidden = !running?.live_text;
   const text = running?.live_text || '';
-  if (draft.textContent !== text) {
-    const atBottom = draft.scrollHeight - draft.scrollTop - draft.clientHeight < 24;
-    draft.textContent = text;
-    if (atBottom) draft.scrollTop = draft.scrollHeight;
-  }
+  displayStream(draft, text, !running);
   if (running) {
+    $('generationInputs').onclick = () => openGenerationInputs(running);
+    cancel.disabled = Boolean(running.cancel_requested);
+    cancel.onclick = queueAction(running, 'cancel');
     const stage = progressForMessage(running.message, running.state);
-    const label = running.pipeline_total ? `Step ${running.pipeline_step} of ${running.pipeline_total} · ${running.message}` : stage.label;
+    const label = running.cancel_requested ? 'Cancelling generation…' :
+      running.pipeline_total ? `Step ${running.pipeline_step} of ${running.pipeline_total} · ${running.message}` : stage.label;
     if (progress.textContent !== label) progress.textContent = label;
     fill.style.width = (running.pipeline_total ? Math.round(100 * (running.pipeline_step - 1) / running.pipeline_total) : stage.pct) + '%';
   } else {
@@ -1615,13 +2542,14 @@ function renderJobs(jobs) {
   container.replaceChildren();
   const gallery = [];
   jobs.sort((a, b) => b.created - a.created).forEach(job => {
+    if (job.state === 'queued') return;
     if (job.state === 'running' && !job.assets?.length && !resultPrompts(job).length) return;
     const card = document.createElement('article');
     card.className = 'job-card';
 
-    if (job.state === 'error') {
+    if (job.state === 'error' || job.state === 'cancelled') {
       const error = document.createElement('p');
-      error.className = 'job-error';
+      error.className = job.state === 'cancelled' ? 'hint' : 'job-error';
       error.textContent = job.message || 'Generation failed.';
       card.append(error);
     }
@@ -1629,7 +2557,12 @@ function renderJobs(jobs) {
     const mediaWrap = document.createElement('div');
     mediaWrap.className = 'job-media-wrap';
     const assets = job.assets || [];
-    const canCompare = Boolean(job.original_suffix && assets.some(asset => /\.(png|jpe?g|webp|bmp|gif)$/i.test(asset.filename)));
+    const videoResult = resultMode(job) === 'video' && assets.some(asset => /\.(mp4|webm|mov)$/i.test(asset.filename));
+    const otherPreviews = element('details', undefined, 'other-workflow-previews');
+    const otherMedia = element('div', undefined, 'job-media-wrap');
+    otherPreviews.append(element('summary', 'Other workflow previews'), otherMedia);
+    const canCompare = Boolean(['recreate', 'edit'].includes(resultMode(job)) && job.original_suffix &&
+      assets.some(asset => /\.(png|jpe?g|webp|bmp|gif)$/i.test(asset.filename)));
     let comparison;
     if (canCompare) {
       const url = originalUrl(job.id);
@@ -1690,6 +2623,12 @@ function renderJobs(jobs) {
       download.className = 'secondary-link';
       download.textContent = 'Download';
       toolbar.append(openBtn, download);
+      if (isVideo && job.original_suffix) {
+        const sourceButton = resultButton('View source image', () => openLightbox([
+          {url: originalUrl(job.id), isVideo: false, alt: 'Source image', label: 'Source image'},
+        ], 0));
+        toolbar.append(sourceButton);
+      }
 
       if (asset.kind === 'images' && isImage) {
         const source = { job: job.id, asset: index };
@@ -1702,13 +2641,8 @@ function renderJobs(jobs) {
         animate.type = 'button';
         animate.className = 'secondary';
         animate.textContent = 'Animate';
-        animate.onclick = () => {
-          switchMode('video');
-          setResultReference(source, url);
-          $('idea').value = $('positive').value = $('negative').value = '';
-          $($('manualPrompt').checked ? 'positive' : 'idea').focus();
-        };
-        toolbar.append(revise, animate);
+        animate.onclick = () => animateResult(job, asset, index, url);
+        toolbar.append(revise, animate, resultButton('Ask about this photo', () => askAboutResult(job, index, url)));
         addImageFallback(frame, media, download, toolbar, url);
       }
       frame.append(toolbar);
@@ -1719,11 +2653,25 @@ function renderJobs(jobs) {
         recreated.append(label, frame);
         comparison.append(recreated);
         comparison = null;
+      } else if (isVideo && job.original_suffix) {
+        const pair = element('div', undefined, 'video-with-source');
+        const source = element('figure', undefined, 'video-source');
+        const thumb = element('img');
+        thumb.src = originalUrl(job.id);
+        thumb.alt = 'Source image';
+        thumb.loading = 'lazy';
+        thumb.onerror = () => { source.hidden = true; };
+        source.append(element('figcaption', 'Source image'), thumb);
+        pair.append(frame, source);
+        mediaWrap.append(pair);
+      } else if (videoResult && isImage) {
+        otherMedia.append(frame);
       } else {
         mediaWrap.append(frame);
       }
     });
     if (mediaWrap.childElementCount) card.append(mediaWrap);
+    if (otherMedia.childElementCount) card.append(otherPreviews);
 
     const ideaText = (job.request?.idea || '').trim();
     {
@@ -1753,7 +2701,9 @@ function renderJobs(jobs) {
       const actions = document.createElement('div');
       actions.className = 'job-frame-toolbar result-setup-actions';
       actions.append(resultButton('Load setup', guarded(() => restoreResult(job))));
+      actions.append(resultButton('View inputs', () => openGenerationInputs(job)));
       if (job.comfy_stages?.length || job.prompt_id) actions.append(resultButton('Open in ComfyUI', () => openResultWorkflow(job)));
+      if (job.can_retry && typeof queueAction === 'function') actions.append(resultButton('Retry', queueAction(job, 'retry')));
       actions.append(resultButton('Delete result', () => confirmDeleteResult(job), 'danger'));
       card.append(actions);
     }
@@ -1800,13 +2750,15 @@ $('lightbox').addEventListener('keydown', (event) => {
     const state = await api('state');
     config = state.config;
     builtinTemplates = state.llm_templates;
+    promptTasks = state.prompt_tasks;
+    refreshRunPromptPickers();
     token = state.token;
     fillSettings();
     refresh();
     syncMode();
     fetch('/prompt-presets.json')
       .then(response => response.ok ? response.json() : [])
-      .then(presets => { promptPresets = presets; refreshPromptPresets(); renderSetup(); })
+      .then(presets => { promptPresets = presets; refreshRunPromptPickers(); renderSetup(); })
       .catch(() => {});
     checkConnections();
     await poll();

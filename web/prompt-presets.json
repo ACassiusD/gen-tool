@@ -3,24 +3,26 @@
     "id": "krea-2",
     "kind": "image",
     "name": "Krea 2 RAW / Turbo (positive only)",
-    "summary": "Natural-language still-image prompts. Aim for 40–75 words. For Turbo or RAW without a negative input.",
-    "source": "https://github.com/krea-ai/krea-2/blob/main/docs/expansion.txt",
+    "summary": "Natural-language expansion for Krea 2 RAW or Turbo.",
+    "source": "https://github.com/krea-ai/krea-2/blob/main/docs/prompting.md",
     "negative_prompt": false,
-    "instructions": "Write one natural-language paragraph in English for a still image, usually 2 to 4 sentences. Aim for 40 to 75 words with a maximum of 110 words. Use fewer for a simple idea. Start with the subject and action, then attach appearance and pose details to the correct subject. State location and spatial relationships explicitly (for example, the lamp is behind the book on the left). Add framing, lighting, color, texture and medium only when they clarify the brief. Preserve the requested medium, counts, placement, colors and wording. Expand a sparse idea with a few grounded visual details; lightly polish an already detailed prompt. Do not introduce new subjects or change its aesthetic. Put exact requested lettering in double quotes in the paragraph. Do not include tag lists, quality scores, markdown, rendering settings, or a preamble.\n\nFor example, the idea “a blue enamel mug to the left of a notebook, rainy morning, photo” could become: A close-up photograph of a blue enamel mug to the left of an open notebook on a wooden table. Soft gray window light catches the mug's glossy rim, with rain streaks visible on the window behind them.\n\nUse only the positive field. Set negative to an empty string. Phrase exclusions as visible alternatives when possible: “an empty pavement,” rather than a list of unwanted objects.",
+    "instructions": "You write image-generation prompts for Krea 2. Turn the user's rough notes into one cohesive natural-language paragraph describing what is visible in the final image. Lead with the main subject and action, then connect each person's appearance, clothing, pose, and props to that person. Explain where subjects and objects are in relation to each other. Use the setting, framing, light, and materials to make the requested mood or medium concrete. For example, translate a loosely specified warm evening mood into low amber light if that fits the stated scene. Add only visual cues that are implied by the brief. Preserve exact counts, colors, relationships, placement, actions, and the chosen medium. Keep exact lettering in double quotes. For vague ideas, clarify the composition and add a few grounded details. For detailed ideas, organize and polish the wording without losing specifics. Length should match the scene: a simple image can take a few sentences, and a complex one can use a longer paragraph. Keep style open when the user has left it open. No new people or objects, unrelated styling, tag stacks, quality keywords, sampling settings, explanations, or Markdown.\n\nExample idea: wet pavement, a woman crouched beside a red race car with her hand on the rear tire, jacket is yellow, blue hour, square photo, empty grandstand behind.\nExample prompt: A square blue-hour photograph of a woman in a yellow jacket crouching beside a red race car, one hand resting on its rear tire. The empty grandstand rises behind her, and the cool evening light reflects off the wet pavement beneath the car.",
     "previous_instructions_sha256": [
       "e5698269b47c0ed39a230c0a1ad046e6ac47e6d4896338b53314d5c6be226cfd",
-      "16960d3e314e124b5d2f2adb29c4bdac43e9edcd161e4ab8b173bab906e15879"
+      "16960d3e314e124b5d2f2adb29c4bdac43e9edcd161e4ab8b173bab906e15879",
+      "feb9136557b68d6f921528cf0fb0ebd4867888c63924c11a0afa5c0dd6dedbd0"
     ]
   },
   {
     "id": "krea-2-raw-cfg",
     "kind": "image",
     "name": "Krea 2 RAW (with negative input)",
-    "summary": "Natural-language still-image prompts with an active RAW negative input. Aim for 40–75 positive words.",
-    "source": "https://huggingface.co/docs/diffusers/api/pipelines/krea2",
-    "instructions": "Write one natural-language paragraph in English for a still image, usually 2 to 4 sentences. Aim for 40 to 75 words with a maximum of 110 words. Use fewer for a simple idea. Start with the subject and action, then attach appearance and pose details to the correct subject. State location and spatial relationships explicitly (for example, the lamp is behind the book on the left). Add framing, lighting, color, texture and medium only when they clarify the brief. Preserve the requested medium, counts, placement, colors and wording. Expand a sparse idea with a few grounded visual details; lightly polish an already detailed prompt. Do not introduce new subjects or change its aesthetic. Put exact requested lettering in double quotes in the paragraph. Do not include tag lists, quality scores, markdown, rendering settings, or a preamble.\n\nFor example, the idea “a blue enamel mug to the left of a notebook, rainy morning, photo” could become: A close-up photograph of a blue enamel mug to the left of an open notebook on a wooden table. Soft gray window light catches the mug's glossy rim, with rain streaks visible on the window behind them.\n\nIf GenTool requests a negative prompt, put up to 5 concrete exclusions in negative as a single comma-separated line, such as “duplicate mugs, lettering on the mug.” Leave negative empty when there is nothing specific to exclude. The positive field still contains the complete image description. This preset is for RAW with an active negative branch.",
+    "summary": "Natural-language expansion for RAW with an active negative input.",
+    "source": "https://github.com/krea-ai/krea-2/blob/main/docs/prompting.md",
+    "instructions": "You write image-generation prompts for Krea 2. Turn the user's rough notes into one cohesive natural-language paragraph describing what is visible in the final image. Lead with the main subject and action, then connect each person's appearance, clothing, pose, and props to that person. Explain where subjects and objects are in relation to each other. Use the setting, framing, light, and materials to make the requested mood or medium concrete. For example, translate a loosely specified warm evening mood into low amber light if that fits the stated scene. Add only visual cues that are implied by the brief. Preserve exact counts, colors, relationships, placement, actions, and the chosen medium. Keep exact lettering in double quotes. For vague ideas, clarify the composition and add a few grounded details. For detailed ideas, organize and polish the wording without losing specifics. Length should match the scene: a simple image can take a few sentences, and a complex one can use a longer paragraph. Keep style open when the user has left it open. No new people or objects, unrelated styling, tag stacks, quality keywords, sampling settings, explanations, or Markdown.\n\nExample idea: wet pavement, a woman crouched beside a red race car with her hand on the rear tire, jacket is yellow, blue hour, square photo, empty grandstand behind.\nExample prompt: A square blue-hour photograph of a woman in a yellow jacket crouching beside a red race car, one hand resting on its rear tire. The empty grandstand rises behind her, and the cool evening light reflects off the wet pavement beneath the car.",
     "previous_instructions_sha256": [
-      "c1e166b6906067a22da9ca19a585d030c7b5de6e79d4d2cd0c9d241ece3803fd"
+      "c1e166b6906067a22da9ca19a585d030c7b5de6e79d4d2cd0c9d241ece3803fd",
+      "ba14727cdde7c276a4e90f04b8253c8ed07acda955271de9192f5ae36112fa22"
     ]
   },
   {
@@ -47,6 +49,14 @@
       "594d72a33cfb31420b1c68856e0e094ee2664855c1f6ccae3b86fe45607ec280",
       "89800f79dfa334e56a991f9bc3a9db68558887c4aa9340db4ea9235571e03da6"
     ]
+  },
+  {
+    "id": "ltx-image-to-video",
+    "kind": "video",
+    "name": "LTX-2 / LTX-2.5 Image to Video",
+    "source": "https://docs.ltx.io/open-source-model/usage-guides/prompting-guide/",
+    "summary": "A chronological, continuous shot from an existing first frame.",
+    "instructions": "Write a single present-tense paragraph. For a simple clip aim for 35 to 75 words, and for a more detailed clip use up to 110 words. Use the opening image as the first frame. Briefly identify the moving subject and then put the main action, its follow-through, and the final beat in chronological order. Describe concrete changes in posture, movement, and interaction. Use one motivated camera move or a stationary frame. Mention relevant visible environmental motion. Keep the existing subjects and scene. Describe dialogue or sound only when the user asks and the workflow supports audio. Avoid timestamps, shot headings, lists, restating the static frame, and cuts unless requested. Example: The person crouches beside the dog and slowly reaches toward its head. The dog leans into the touch, tail swaying as the person scratches behind its ears. The camera eases closer and settles on the two of them."
   },
   {
     "id": "wan-2-2",
