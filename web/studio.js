@@ -5,6 +5,15 @@ let galleryItems = [];
 let gallerySelected = '';
 let galleryLimit = GALLERY_PAGE_SIZE;
 let gallerySignature = '';
+let gallerySelecting = false;
+const gallerySelection = new Set();
+const galleryVideoObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting) continue;
+    galleryVideoObserver.unobserve(target);
+    target.src = target.dataset.src;
+  }
+}, {rootMargin: '160px'});
 
 function element(tag, text, className) {
   const el = document.createElement(tag);
@@ -23,11 +32,19 @@ function galleryWorkflowNames(job) {
 function galleryMedia(item, thumbnail = false) {
   const node = element(item.isVideo ? 'video' : 'img');
   if (item.isVideo) {
-    node.preload = thumbnail ? 'none' : 'metadata';
+    node.preload = thumbnail ? 'auto' : 'metadata';
     node.controls = !thumbnail;
     node.muted = thumbnail;
     node.playsInline = true;
-    if (thumbnail) node.setAttribute('aria-hidden', 'true');
+    if (thumbnail) {
+      node.setAttribute('aria-hidden', 'true');
+      node.dataset.src = item.url;
+      node.addEventListener('loadeddata', () => {
+        if (node.duration > 0.5 && node.currentTime === 0) node.currentTime = 0.25;
+      }, {once: true});
+      galleryVideoObserver.observe(node);
+      return node;
+    }
   } else {
     node.alt = thumbnail ? '' : item.alt;
     if (thumbnail) node.loading = 'lazy';
@@ -63,35 +80,46 @@ function renderGallery(force = false) {
     job.comfy_stages, job.pipeline_outputs, job.pipeline_records]));
   if (!force && signature === gallerySignature) return;
   gallerySignature = signature;
+  galleryVideoObserver.disconnect();
   $('galleryGrid').replaceChildren(...displayed.map(item => {
     const card = element('button', undefined, 'gallery-card');
     card.type = 'button';
     card.dataset.key = item.key;
-    card.setAttribute('aria-pressed', String(item.key === gallerySelected));
+    card.setAttribute('aria-pressed', String(gallerySelecting ? gallerySelection.has(item.job.id) : item.key === gallerySelected));
     const preview = element('span', undefined, 'gallery-thumbnail');
-    if (item.isVideo) {
-      preview.append(element('span', '▶', 'gallery-play'));
-      preview.classList.add('video-thumb');
-    } else {
-      const node = galleryMedia(item, true);
-      node.onerror = () => {
-        node.hidden = true;
-        preview.append(element('span', 'Preview unavailable', 'hint'));
-      };
-      preview.append(node);
-    }
-    const title = element('strong', item.label || item.job.request?.idea || item.asset.filename);
+    const node = galleryMedia(item, true);
+    node.onerror = () => {
+      node.hidden = true;
+      preview.prepend(element('span', 'Preview unavailable', 'hint'));
+    };
+    preview.append(node);
+    if (item.isVideo) preview.append(element('span', 'Video', 'gallery-video-badge'));
+    const title = element('strong', item.label || item.asset.filename);
     const meta = element('small', resultModes[resultMode(item.job)] || 'Generated media');
     card.append(preview, title, meta);
-    card.onclick = () => selectGalleryItem(item.key, true);
-    card.ondblclick = () => openLightbox(galleryItems, galleryItems.findIndex(value => value.key === item.key));
+    if (gallerySelecting) {
+      if (['running', 'queued'].includes(item.job.state)) card.disabled = true;
+      preview.append(element('span', gallerySelection.has(item.job.id) ? '✓' : '', 'gallery-selection-marker'));
+      card.onclick = () => {
+        if (gallerySelection.has(item.job.id)) gallerySelection.delete(item.job.id);
+        else gallerySelection.add(item.job.id);
+        renderGallery(true);
+        [...$('galleryGrid').children].find(button => button.dataset.key === item.key)?.focus();
+      };
+    } else {
+      card.onclick = () => selectGalleryItem(item.key, true);
+      card.ondblclick = () => openLightbox(galleryItems, galleryItems.findIndex(value => value.key === item.key));
+    }
     return card;
   }));
   const count = galleryItems.length;
-  $('galleryCount').textContent = count ? (count === 1 ? '1 item' : `${count} items`)
+  $('galleryCount').textContent = gallerySelecting ? `${gallerySelection.size} selected. Each selection includes all files from that generation.`
+    : count ? (count === 1 ? '1 item' : `${count} items`)
     : query || mode || media !== 'all' ? 'No results match these filters.' : 'Generated images and videos will appear here.';
   $('galleryMore').hidden = count <= galleryLimit;
-  selectGalleryItem(gallerySelected);
+  $('galleryDeleteSelected').disabled = !gallerySelection.size;
+  if (gallerySelecting) $('galleryInfo').hidden = true;
+  else selectGalleryItem(gallerySelected);
 }
 
 function selectGalleryItem(key, reveal = false) {
@@ -107,19 +135,34 @@ function selectGalleryItem(key, reveal = false) {
   const {job, asset, index, url, isVideo} = item;
   const previous = info.dataset.item === key ? info.querySelector('.job-prompts') : null;
   info.dataset.item = key;
-  const title = element('h2', item.label || job.request?.idea || asset.filename);
-  const header = element('div', undefined, 'workspace-heading');
+  const header = element('div', undefined, 'gallery-preview-header');
+  const date = new Date(job.created * 1000);
+  const created = Number.isFinite(date.getTime()) ? resultDate.format(date) : '';
+  const position = galleryItems.findIndex(entry => entry.key === key);
+  const mode = resultModes[resultMode(job)] || (isVideo ? 'Video' : 'Image');
+  const summary = element('div', undefined, 'gallery-preview-summary');
+  summary.append(element('strong', mode));
+  if (created) summary.append(element('span', created));
+  if (item.label) summary.append(element('span', item.label));
+  const controls = element('div', undefined, 'gallery-preview-controls');
   const close = resultButton('Close', () => selectGalleryItem(''));
   close.setAttribute('aria-label', 'Close result details');
-  header.append(title, close);
+  if (galleryItems.length > 1) {
+    const previousItem = resultButton('‹', () => selectGalleryItem(galleryItems[position - 1].key));
+    previousItem.setAttribute('aria-label', 'Previous media');
+    previousItem.disabled = position === 0;
+    const next = resultButton('›', () => selectGalleryItem(galleryItems[position + 1].key));
+    next.setAttribute('aria-label', 'Next media');
+    next.disabled = position === galleryItems.length - 1;
+    controls.append(previousItem, next);
+  }
+  controls.append(close);
+  header.append(summary, controls);
   const preview = galleryMedia(item);
   preview.classList.add('gallery-preview');
   const meta = element('dl', undefined, 'gallery-meta');
-  const date = new Date(job.created * 1000);
   const seed = (asset.pipeline_node && job.pipeline_records?.[asset.pipeline_node]?.seed) ?? job.seed ?? job.request?.seed;
-  for (const [label, value] of [['Mode', resultModes[resultMode(job)]], ['File', asset.filename],
-    ['Created', Number.isFinite(date.getTime()) ? resultDate.format(date) : ''],
-    ['Workflows', galleryWorkflowNames(job).join(' · ')], ['Seed', typeof seed === 'number' ? seed : '']]) {
+  for (const [label, value] of [['File', asset.filename], ['Seed', typeof seed === 'number' ? seed : '']]) {
     if (value !== '' && value !== undefined) meta.append(element('dt', label), element('dd', value));
   }
   const actions = element('div', undefined, 'job-frame-toolbar');
@@ -129,34 +172,45 @@ function selectGalleryItem(key, reveal = false) {
   download.download = asset.filename;
   actions.append(download);
   if (job.original_suffix) {
-    actions.append(resultButton('View original', () => openLightbox([
+    actions.append(resultButton(isVideo ? 'View source image' : 'View original', () => openLightbox([
       {url: originalUrl(job.id), isVideo: false, alt: 'Original image', label: 'Original'}, item], 0)));
   }
   if (!isVideo && asset.kind === 'images') {
     const source = {job: job.id, asset: index};
     actions.append(resultButton('Revise', () => { openTab('create'); reviseResult(source, url); }),
-      resultButton('Animate', () => {
-        openTab('create');
-        switchMode('video');
-        setResultReference(source, url);
-        $('idea').value = $('positive').value = $('negative').value = '';
-        $($('manualPrompt').checked ? 'positive' : 'idea').focus();
-      }));
+      resultButton('Animate', () => animateResult(job, asset, index, url)),
+      resultButton('Ask about this photo', () => askAboutResult(job, index, url)));
   }
   info.replaceChildren(header, preview, actions, meta);
-  const prompts = renderResultPrompts(job, {open: previous?.open ?? true, tab: previous?.dataset.promptTab}, 'gallery');
+  const prompts = renderResultPrompts(job, {open: previous?.open ?? false, tab: previous?.dataset.promptTab}, 'gallery');
   if (prompts) info.append(prompts);
   if (job.state !== 'running') {
     const management = element('div', undefined, 'job-frame-toolbar result-setup-actions');
     management.append(resultButton('Load setup', guarded(() => restoreResult(job))));
+    management.append(resultButton('View inputs', () => openGenerationInputs(job)));
     if (job.comfy_stages?.length || job.prompt_id) management.append(resultButton('Open in ComfyUI', () => openResultWorkflow(job)));
     management.append(resultButton('Delete result', () => confirmDeleteResult(job), 'danger'));
     info.append(management);
   }
-  if (reveal && matchMedia('(max-width: 850px)').matches) header.scrollIntoView({block: 'start'});
+  if (reveal) header.scrollIntoView({block: 'start'});
 }
 
 $('galleryFolder').onclick = guarded(() => api('images-folder', {}));
+$('gallerySelectResults').onclick = () => {
+  gallerySelecting = !gallerySelecting;
+  gallerySelection.clear();
+  $('gallerySelectResults').setAttribute('aria-pressed', String(gallerySelecting));
+  $('gallerySelectResults').textContent = gallerySelecting ? 'Done selecting' : 'Select results';
+  $('galleryDeleteSelected').hidden = !gallerySelecting;
+  renderGallery(true);
+};
+$('galleryDeleteSelected').onclick = () => {
+  const selected = studioJobs.filter(job => gallerySelection.has(job.id));
+  if (selected.length) confirmDeleteResults(selected, () => {
+    gallerySelection.clear();
+    renderGallery(true);
+  });
+};
 for (const id of ['gallerySearch', 'galleryMedia', 'galleryMode', 'gallerySort']) {
   $(id).oninput = () => { galleryLimit = GALLERY_PAGE_SIZE; renderGallery(true); };
 }
@@ -165,13 +219,15 @@ options($('galleryMode'), Object.entries(resultModes), 'All modes');
 
 function receiveStudioJobs(jobs, changed) {
   studioJobs = jobs;
+  if (typeof renderQueue === 'function') renderQueue(jobs);
+  if (typeof renderComparison === 'function') renderComparison(jobs);
   if (changed && !$('gallery').hidden) renderGallery();
   if (!pipelineRunId) {
     const latest = jobs.filter(job => resultMode(job) === 'pipeline').sort((a, b) => b.created - a.created)[0];
     if (latest) pipelineRunId = latest.id;
   }
   if (pipelineRunId) renderPipelineRun(jobs.find(job => job.id === pipelineRunId));
-  $('runPipeline').disabled = !Object.keys(pipelineTypes).length || pipelineSubmitting || jobs.some(job => job.state === 'running');
+  $('runPipeline').disabled = !Object.keys(pipelineTypes).length || pipelineSubmitting;
 }
 
 function onStudioTab(tab) {
@@ -196,6 +252,7 @@ let pipelineSubmitting = false;
 let pipelineRunSignature = '';
 let pipelineStoredState = '';
 let pipelineImageSource = '';
+let pipelineWorkflowSnapshots = {};
 let pipelineSavedImages = new Set();
 const pipelineFiles = new Map();
 const pipelineUndo = [];
@@ -218,7 +275,7 @@ function loadPipelineLibrary() {
       refreshPipelineLibrary();
       $('addPipelineNode').disabled = $('savePipeline').disabled = $('pipelineExample').disabled =
         $('pipelineVisionExample').disabled = false;
-      $('runPipeline').disabled = studioJobs.some(job => job.state === 'running');
+      $('runPipeline').disabled = pipelineSubmitting;
       renderPipeline();
     }).catch(error => {
       pipelineLibraryRequest = null;
@@ -268,7 +325,7 @@ function canReplacePipeline() {
     || confirm('Replace the current pipeline? Unsaved edits will be lost.');
 }
 
-function setPipeline(graph, id = '', source = '', inputs = []) {
+function setPipeline(graph, id = '', source = '', inputs = [], workflowSnapshots = {}) {
   pipelineGraph = structuredClone(graph);
   pipelineId = id;
   pipelineStoredState = JSON.stringify(graph);
@@ -276,6 +333,7 @@ function setPipeline(graph, id = '', source = '', inputs = []) {
   pipelinePending = null;
   pipelineFiles.clear();
   pipelineImageSource = source;
+  pipelineWorkflowSnapshots = workflowSnapshots;
   pipelineSavedImages = new Set(inputs);
   pipelineUndo.length = pipelineRedo.length = 0;
   $('pipelineName').value = graph.name;
@@ -285,14 +343,19 @@ function setPipeline(graph, id = '', source = '', inputs = []) {
   fitPipeline();
 }
 
-async function loadPipelineResult(job, graph, inputs) {
+async function loadPipelineResult(job, restored) {
   if (!canReplacePipeline()) return;
   openTab('pipelines');
   await loadPipelineLibrary();
-  setPipeline(graph, '', job, inputs);
+  restorePromptPresets(restored.request);
+  setPipeline(restored.request.graph, '', job, restored.pipeline_inputs, restored.profiles);
   pipelineRunId = job;
   renderPipelineRun(studioJobs.find(item => item.id === job));
-  pipelineStatus('Setup loaded from the result. Run it or save it as a new pipeline.');
+  pipelineStatus(restored.legacy
+    ? 'This older result uses your current ComfyUI workflows where saved versions are unavailable.'
+    : Object.keys(pipelineWorkflowSnapshots).length
+      ? 'Using the ComfyUI workflows saved with this result. Save and Export use your workflow library references.'
+      : 'Setup loaded from the result.');
 }
 
 $('newPipeline').onclick = () => {
@@ -361,10 +424,21 @@ function pipelineAction(button, action) {
     }
   };
 }
+function pipelineRecipe() {
+  const graph = structuredClone(pipelineGraph);
+  for (const node of graph.nodes) {
+    for (const field of ['workflow', 'video_workflow', 'edit_workflow']) {
+      const archived = pipelineWorkflowSnapshots[node[field]];
+      if (archived) node[field] = archived.workflow_id;
+    }
+  }
+  return graph;
+}
+
 pipelineAction($('savePipeline'), async () => {
   const editing = pipelineGraph;
   const submitted = JSON.stringify(editing);
-  const {id, graph} = await api('pipelines', {id: pipelineId, graph: editing});
+  const {id, graph} = await api('pipelines', {id: pipelineId, graph: pipelineRecipe()});
   pipelineLibrary[id] = graph;
   if (editing === pipelineGraph) {
     pipelineId = id;
@@ -396,7 +470,7 @@ $('pipelineFile').onchange = async () => {
   }
 };
 $('exportPipeline').onclick = () => {
-  const blob = new Blob([JSON.stringify(pipelineGraph, null, 2)], {type: 'application/json'});
+  const blob = new Blob([JSON.stringify(pipelineRecipe(), null, 2)], {type: 'application/json'});
   const url = URL.createObjectURL(blob);
   const anchor = element('a');
   anchor.href = url;
@@ -581,9 +655,13 @@ function pipelineCard(id) {
   return $('pipelineNodes').querySelector(`[data-node="${id}"]`);
 }
 
+function pipelineWorkflowFor(id) {
+  return pipelineWorkflowSnapshots[id] || workflowFor(id);
+}
+
 function pipelineModelRows(node) {
   const profiles = config?.model_profiles || {};
-  const selection = (field, workflow) => selectedModelFor(field, node, workflowFor(workflow));
+  const selection = (field, workflow) => selectedModelFor(field, node, pipelineWorkflowFor(workflow));
   const name = id => id ? profiles[id]?.name || 'Unavailable LLM profile' : connectedLlmName();
   const row = (label, field, workflow) => [label, name(selection(field, workflow))];
   const motion = (workflow, label) => {
@@ -599,8 +677,8 @@ function pipelineModelRows(node) {
     case 'combine': return [row('Text', 'text_model')];
     case 'recreate': {
       const workflow = node.recreate_method === 'reference' ? node.edit_workflow : node.workflow;
-      if (!node.vision_model && !node.text_model && workflowFor(workflow)?.model_profile) {
-        return [['LLM profile', name(workflowFor(workflow).model_profile)]];
+      if (!node.vision_model && !node.text_model && pipelineWorkflowFor(workflow)?.model_profile) {
+        return [['LLM profile', name(pipelineWorkflowFor(workflow).model_profile)]];
       }
       return [row('Vision', 'vision_model', workflow), row('Text', 'text_model', workflow)];
     }
@@ -738,6 +816,9 @@ function refreshPipelineInspector() {
   function workflowField(label, key, kind) {
     const choices = Object.entries(config?.workflows || {}).filter(([, profile]) => profile.kind === kind)
       .map(([id, profile]) => [id, profile.name]);
+    for (const [id, profile] of Object.entries(pipelineWorkflowSnapshots)) {
+      if (profile.kind === kind) choices.push([id, `${profile.name} (from result)`]);
+    }
     if (node[key] && !choices.some(([id]) => id === node[key])) choices.unshift([node[key], 'Unavailable workflow']);
     selectField(label, key, [['', 'Choose a workflow'], ...choices], node[key], true);
     if (!choices.length) panel.append(resultButton('Add a ComfyUI workflow', () => addWorkflow(kind)));
@@ -807,7 +888,7 @@ function refreshPipelineInspector() {
       chain: ['workflow', 'video_workflow'], image: ['workflow'], video: ['video_workflow'],
       edit: ['edit_workflow'], recreate: [reference ? 'edit_workflow' : 'workflow'],
     };
-    const workflows = (workflowKeys[kind] || []).map(key => workflowFor(node[key]));
+    const workflows = (workflowKeys[kind] || []).map(key => pipelineWorkflowFor(node[key]));
     renderModelPicker(picker, node, roles, defaultLlmLabel(workflows, roles),
       refreshPipelineModels, () => rememberPipeline());
   }
@@ -1013,20 +1094,26 @@ function renderPipelineRun(job) {
   $('pipelineRunStatus').hidden = !job;
   markPipelineRunNode(job);
   if (!job) return;
+  $('pipelineRunInputs').onclick = () => openGenerationInputs(job);
   const running = job.state === 'running';
+  const cancel = $('cancelPipelineRun');
+  cancel.hidden = !running;
+  cancel.disabled = Boolean(job.cancel_requested);
+  cancel.onclick = running ? queueAction(job, 'cancel') : null;
   const succeeded = job.state === 'complete';
   const count = job.pipeline_total || 0;
   const name = job.pipeline_records?.[job.active_node]?.label;
   const stage = running && count ? `Step ${job.pipeline_step} of ${count} · ${name && name !== job.message ? name + ' · ' : ''}${job.message}` : job.message;
   const message = $('pipelineRunMessage');
-  if (message.textContent !== stage) message.textContent = stage;
+  const status = job.cancel_requested ? 'Cancelling generation…' : stage;
+  if (message.textContent !== status) message.textContent = status;
   message.dataset.state = job.state;
   $('pipelineRunBar').hidden = !running && !succeeded;
   $('pipelineRunBar').classList.toggle('stage-bar', running);
   $('pipelineRunBar').firstElementChild.style.width = (succeeded ? 100 : count ? 100 * (job.pipeline_step - 1) / count : 0) + '%';
   const live = $('pipelineLiveText');
   live.hidden = !job.live_text;
-  if (live.textContent !== (job.live_text || '')) live.textContent = job.live_text || '';
+  displayStream(live, job.live_text || '', job.state !== 'running');
   $('pipelineViewResults').hidden = !(job.assets?.length);
   const signature = JSON.stringify([job.id, job.pipeline_outputs, job.pipeline_records]);
   if (pipelineRunSignature === signature) return;
@@ -1063,7 +1150,7 @@ function openPipelineGallery(jobId, index = 0) {
 $('pipelineViewResults').onclick = () => openPipelineGallery(pipelineRunId);
 
 $('runPipeline').onclick = async () => {
-  if (pipelineSubmitting || studioJobs.some(job => job.state === 'running')) return;
+  if (pipelineSubmitting) return;
   pipelineSubmitting = true;
   $('runPipeline').disabled = true;
   try {
@@ -1075,6 +1162,7 @@ $('runPipeline').onclick = async () => {
       throw Error('The selected images are too large together. Keep the total under 45 MB.');
     }
     const images = Object.fromEntries(await Promise.all(files.map(async ([id, file]) => [id, await referenceData(file)])));
+    pipelineStatus('Checking pipeline setup…');
     const {id} = await api('pipeline-run', {graph, images, image_source: pipelineImageSource,
       saved_images: graph.nodes.filter(node => connectedImages.has(node.id) && pipelineSavedImages.has(node.id)).map(node => node.id)});
     pipelineRunId = id;
@@ -1084,6 +1172,6 @@ $('runPipeline').onclick = async () => {
     pipelineStatus(error.message, true);
   } finally {
     pipelineSubmitting = false;
-    $('runPipeline').disabled = studioJobs.some(job => job.state === 'running');
+    $('runPipeline').disabled = false;
   }
 };
