@@ -51,6 +51,7 @@
       <div class="row">
         <button type="button" id="sendDescription" class="secondary">Send to Text to Image</button>
         <button type="button" id="copyDescription" class="llm-editor-link">Copy description</button>
+        <button type="button" id="checkDescription" class="secondary" hidden>Check details</button>
         <button type="button" id="descriptionInputs" class="llm-editor-link" hidden>View inputs</button>
       </div>
     </div>
@@ -495,6 +496,19 @@
     <button id="copyLoraLaunchArg" type="button" class="secondary">Copy startup option</button>
   </div>
   <p id="loraFolderStatus" class="hint" role="status"></p>
+</dialog>
+<dialog id="photoCropDialog" class="llm-editor" aria-labelledby="photoCropTitle">
+  <div class="editor-header">
+    <h2 id="photoCropTitle">Choose a close-up</h2>
+    <form method="dialog"><button class="secondary">Cancel</button></form>
+  </div>
+  <p id="cropHelp" class="hint">Drag around a detail. Use arrow keys to move the box or Shift + arrows to resize.</p>
+  <div id="cropPhotoStage" class="crop-photo-stage" tabindex="0" aria-label="Close-up area" aria-describedby="cropHelp">
+    <img id="cropPhoto" alt="Photo to crop" draggable="false">
+    <div id="cropBox" aria-hidden="true"></div>
+  </div>
+  <p id="cropStatus" class="hint" role="status"></p>
+  <button id="usePhotoCrop" class="primary" type="button">Use close-up</button>
 </dialog>
 <dialog id="resultDialog" class="llm-editor result-dialog" aria-labelledby="resultDialogTitle">
   <div class="editor-header"><h2 id="resultDialogTitle"></h2><button id="closeResultDialog" class="secondary">Close</button></div>

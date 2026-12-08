@@ -92,6 +92,14 @@ message sent with the photo. **Describe it as a real-world scene** translates
 fantasy features into plausible clothing, makeup, or props.
 Use **Send to Text to Image** to put the current description into the idea box.
 
+Use **Check details** for an optional second pass against the original photo.
+Compare the suggestion with your current description, then edit or apply it.
+In the check or **Ask about this photo**, choose **Add close-up** and mark a
+detail. GenTool sends the full photo and crop together so the vision model can
+use the crop to inspect a contact point and the full scene to identify who it
+belongs to. This uses the chat endpoint and a vision model that accepts two
+images.
+
 Click **Ask about this photo** on an upload or generated image to send a question
 and the photo to the same vision model used for descriptions. The model is set
 once in **LLM settings** on Describe & Recreate.

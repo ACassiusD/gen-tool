@@ -589,7 +589,7 @@ def llm_name(config, image):
                                                         else 'Connected LLM')
 
 
-def record_llm_input(config, base, route, payload, image):
+def record_llm_input(config, base, route, payload, image, close_up=None):
     record = config.get('record_input')
     if not record:
         return
@@ -601,8 +601,11 @@ def record_llm_input(config, base, route, payload, image):
         content = [{'type': 'image_url', 'image_url': {'url': '[attached image]'}}
                    if part['type'] == 'image_url' else part for part in messages[-1]['content']]
         visible = {**payload, 'messages': [*messages[:-1], {**messages[-1], 'content': content}]}
-    record({'kind': 'llm', 'route': urllib.parse.urlsplit(base + route).path,
-            'model': llm_name(config, image), 'payload': visible}, image)
+    entry = {'kind': 'llm', 'route': urllib.parse.urlsplit(base + route).path,
+             'model': llm_name(config, image), 'payload': visible}
+    if close_up:
+        entry['close_up'] = {'mime': close_up[0], 'bytes': len(close_up[1])}
+    record(entry, image)
 
 
 def capture_llm_inputs(config, label):
@@ -617,13 +620,13 @@ def capture_llm_inputs(config, label):
     return {**config, 'record_input': capture}, requests
 
 
-def llm_completion(config, prompt, image, max_tokens=700, temperature=0.7, on_text=None, messages=None):
+def llm_completion(config, prompt, image, max_tokens=700, temperature=0.7, on_text=None, messages=None, *, close_up=None):
     target = selected_llm(config, image)
     base = model_endpoint(target)
     key = target.get('api_key', '')
     timeout = 600 if target['provider'] == 'kobold_router' else 120
     encoded = base64.b64encode(image[1]).decode('ascii') if image else None
-    if target['provider'] == 'kobold' and messages is None:
+    if target['provider'] == 'kobold' and messages is None and not close_up:
         payload = {'prompt': prompt, 'max_length': max_tokens, 'temperature': temperature}
         if encoded:
             payload['images'] = [encoded]
@@ -641,10 +644,21 @@ def llm_completion(config, prompt, image, max_tokens=700, temperature=0.7, on_te
     if encoded:
         content = [{'type': 'text', 'text': prompt},
                    {'type': 'image_url', 'image_url': {'url': f'data:{image[0]};base64,{encoded}'}}]
+        if close_up:
+            detail_type, detail_body = close_up
+            detail = base64.b64encode(detail_body).decode('ascii')
+            content = [
+                {'type': 'text', 'text': 'First image: the full photo.'}, content[1],
+                {'type': 'text', 'text': 'Second image: a user-selected close-up of the same photo.'},
+                {'type': 'image_url', 'image_url': {'url': f'data:{detail_type};base64,{detail}'}}, content[0],
+            ]
         if messages:
             # The attachment belongs to the current user turn, after any chat history.
-            messages = [*messages[:-1], {**messages[-1], 'content': [
-                {'type': 'text', 'text': messages[-1]['content']}, content[1]]}]
+            if close_up:
+                content[-1] = {'type': 'text', 'text': messages[-1]['content']}
+            else:
+                content[0] = {'type': 'text', 'text': messages[-1]['content']}
+            messages = [*messages[:-1], {**messages[-1], 'content': content}]
     if target['provider'] == 'kobold' and not base.endswith('/v1'):
         base += '/v1'
     payload = {'model': target.get('model', ''), 'messages': messages or [{'role': 'user', 'content': content}],
@@ -652,11 +666,11 @@ def llm_completion(config, prompt, image, max_tokens=700, temperature=0.7, on_te
     route = '/chat/completions'
     if on_text:
         streaming = {**payload, 'stream': True}
-        record_llm_input(config, base, route, streaming, image)
+        record_llm_input(config, base, route, streaming, image, close_up)
         streamed = stream_completion(base, route, streaming, key, False, on_text, timeout)
         if streamed is not None:
             return streamed
-    record_llm_input(config, base, route, payload, image)
+    record_llm_input(config, base, route, payload, image, close_up)
     result = request(base, route, payload, key, timeout=timeout)
     return result['choices'][0]['message'].get('content') or ''
 
@@ -795,19 +809,46 @@ def ask_about_photo(config, payload, on_text=None):
               'When a name for a hairstyle, pose, or object is uncertain, describe its visible form. For poses, '
               'assign relevant limbs and contact points to the correct people. If a detail is unclear or hidden, say so.\n\n'
               'Question:\n' + question.strip())
+    answer = photo_chat(config, prompt, image, payload, on_text)
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError('The vision model returned an empty answer. Try a different vision profile or rephrase the question.')
+    return {'answer': answer.strip()}
+
+
+def photo_chat(config, prompt, image, payload, on_text):
+    close_up = decode_image(payload['close_up']) if 'close_up' in payload else None
     completion = {'max_tokens': 1200, 'temperature': 0.2, 'on_text': on_text}
     try:
         # Chat applies the model's turn template. Some KoboldCpp models stop on a bare question.
-        answer = llm_completion(config, prompt, image, messages=[{'role': 'user', 'content': prompt}],
-                                **completion)
+        return llm_completion(config, prompt, image, messages=[{'role': 'user', 'content': prompt}],
+                              close_up=close_up, **completion)
     except ValueError as exc:
         if (selected_llm(config, image)['provider'] != 'kobold'
                 or getattr(exc.__cause__, 'code', None) not in (404, 405, 501)):
             raise
-        answer = llm_completion(config, prompt, image, **completion)
+        if close_up:
+            raise ValueError('This Kobold server does not support photo close-ups. Remove the crop or update KoboldCpp.') from exc
+        return llm_completion(config, prompt, image, **completion)
+
+
+def check_photo_description(config, payload, emit=None):
+    draft = payload.get('description')
+    if not isinstance(draft, str) or not draft.strip() or len(draft) > 20000:
+        raise ValueError('Enter a description of up to 20,000 characters to check.')
+    image = describe_reference(payload)
+    profile = config['workflows'].get(payload.get('edit_workflow') or payload.get('workflow'))
+    settings, requests = capture_llm_inputs(model_selections(config, payload, profile), 'Check photo details')
+    prompt = ('Check the draft against the attached photo. Keep its correct details and make only corrections '
+              'supported by what you can see. If there is a close-up, use it to verify contact points and use '
+              'the full photo to identify whose limbs they are. Track each person from torso to hands and feet. '
+              'Check what supports each person, what touches what, and what is obscured. Remove incorrect '
+              'claims and describe uncertain contact as unclear. Keep the draft’s requested style or treatment. '
+              'Return the complete corrected description in plain text, without a heading or notes.\n\n'
+              'Draft to check:\n' + draft.strip())
+    answer = photo_chat(settings, prompt, image, payload, emit)
     if not isinstance(answer, str) or not answer.strip():
-        raise ValueError('The vision model returned an empty answer. Try a different vision profile or rephrase the question.')
-    return {'answer': answer.strip()}
+        raise ValueError('The vision model returned an empty check. Try a different vision profile.')
+    return {'description': answer.strip(), 'requests': requests}
 
 
 def refine_photo_description(config, payload):
@@ -2570,7 +2611,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             config = read_config()
             validate_templates(payload.get('llm_templates', {}))
-            if self.path in ('/api/generate', '/api/prompts', '/api/prompt-preview', '/api/describe', '/api/photo-question', '/api/refine-description',
+            if self.path in ('/api/generate', '/api/prompts', '/api/prompt-preview', '/api/describe', '/api/photo-question', '/api/check-description', '/api/refine-description',
                              '/api/prompt-assist', '/api/motion-ideas'):
                 config = with_archived_workflows(config, payload)
                 if isinstance(payload.get('llm_vision_override'), bool):
@@ -2749,6 +2790,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.llm_response(payload.get('stream'), answer_question)
             if self.path == '/api/refine-description':
                 return self.send(refine_photo_description(config, payload))
+            if self.path == '/api/check-description':
+                return self.llm_response(payload.get('stream'), lambda emit: check_photo_description(config, payload, emit))
             if self.path == '/api/prompt-preview':
                 kind = payload.get('kind')
                 if kind == 'describe':

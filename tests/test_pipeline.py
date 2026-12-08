@@ -70,9 +70,14 @@ class MockService(BaseHTTPRequestHandler):
                 type(self).llm_requests.append(data)
                 user_content = data['messages'][-1]['content']
                 if isinstance(user_content, list):
-                    question = user_content[0]['text']
-                    if 'Question:\nWhat color is the mug?' in question:
+                    question = '\n'.join(part['text'] for part in user_content if part['type'] == 'text')
+                    if 'Draft to check:' in question:
+                        answer = 'The person on the mat supports the other person at the shoulders.'
+                    elif 'Question:\nWhat color is the mug?' in question:
                         answer = 'The mug is green.'
+                    else:
+                        answer = ''
+                    if answer:
                         if data.get('stream'):
                             event = {'choices': [{'delta': {'content': answer}}]}
                             return self.reply(f'data: {json.dumps(event)}\n\ndata: [DONE]\n\n'.encode(),
@@ -1312,6 +1317,25 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(''.join(chunks), 'The mug is green.')
                 self.assertEqual(requests[-1]['route'], route)
                 self.assertEqual(requests[-1]['attachment'], {'mime': 'image/png', 'bytes': len(png)})
+
+    def test_photo_description_check_uses_both_views_and_redacts_artifact_data(self):
+        photo = b'\x89PNG\r\n\x1a\nPNG fixture'
+        crop = b'\xff\xd8\xffJPEG fixture'
+        payload = {'reference_image': base64.b64encode(photo).decode(),
+                   'close_up': base64.b64encode(crop).decode(),
+                   'description': 'One person is balancing alone.'}
+        chunks = []
+        checked = app.check_photo_description(self.config, payload, chunks.append)
+        self.assertEqual(checked['description'], 'The person on the mat supports the other person at the shoulders.')
+        self.assertEqual(''.join(chunks), checked['description'])
+        sent = MockService.llm_requests[-1]['messages'][0]['content']
+        self.assertEqual(sent[1]['image_url']['url'], 'data:image/png;base64,' + payload['reference_image'])
+        self.assertEqual(sent[3]['image_url']['url'], 'data:image/jpeg;base64,' + payload['close_up'])
+        self.assertIn(payload['description'], sent[-1]['text'])
+        trace, = checked['requests']
+        self.assertEqual(trace['close_up'], {'mime': 'image/jpeg', 'bytes': len(crop)})
+        self.assertNotIn(payload['close_up'], json.dumps(trace))
+        self.assertIn('[attached image]', json.dumps(trace))
 
     def test_photo_detail_refines_only_the_targeted_part_of_the_description(self):
         original = 'On the left, a person with long hair wears a green jacket. Another person holds a red mug.'

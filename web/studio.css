@@ -65,6 +65,12 @@
 .prompt-chat-reply { margin-inline-end: 12%; }
 .assistant-source { display: block; width: auto; max-width: 100%; height: auto; max-height: 180px; border-radius: 8px; }
 .assistant-source + form { margin-top: 16px; }
+.photo-close-up { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.photo-close-up img { display: block; max-width: 84px; max-height: 54px; border-radius: 6px; }
+.photo-close-up img[hidden] { display: none; }
+.crop-photo-stage { position: relative; width: fit-content; max-width: 100%; max-height: 56vh; touch-action: none; overflow: hidden; cursor: crosshair; }
+.crop-photo-stage img { display: block; width: auto; height: auto; max-width: 100%; max-height: 56vh; user-select: none; }
+#cropBox { position: absolute; box-sizing: border-box; outline: 2px solid #fff; box-shadow: 0 0 0 200vmax #0007; pointer-events: none; }
 .photo-answer { margin-inline-end: 0; padding-top: 12px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
 .motion-idea { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding-block: 8px; border-bottom: 1px solid var(--border); }
 .motion-idea button { flex-shrink: 0; }

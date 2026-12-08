@@ -724,6 +724,125 @@ function askAboutResult(job, index, url) {
   openPhotoQuestion(() => ({source: {job: job.id, asset: index}}), url);
 }
 
+function choosePhotoCrop(url, onCrop) {
+  const dialog = $('photoCropDialog');
+  const stage = $('cropPhotoStage');
+  const photo = $('cropPhoto');
+  const selection = $('cropBox');
+  const status = $('cropStatus');
+  const confirm = $('usePhotoCrop');
+  let box = {x: .25, y: .25, width: .5, height: .5};
+  let start;
+  const clamp = (value, limit = 1) => Math.max(0, Math.min(limit, value));
+  function paint() {
+    selection.style.left = 100 * box.x + '%';
+    selection.style.top = 100 * box.y + '%';
+    selection.style.width = 100 * box.width + '%';
+    selection.style.height = 100 * box.height + '%';
+    confirm.disabled = !photo.naturalWidth || box.width < .02 || box.height < .02;
+  }
+  function point(event) {
+    const rect = photo.getBoundingClientRect();
+    return [clamp((event.clientX - rect.left) / rect.width), clamp((event.clientY - rect.top) / rect.height)];
+  }
+  stage.onpointerdown = event => {
+    if (!photo.naturalWidth || event.button !== 0 || !event.isPrimary) return;
+    start = point(event);
+    stage.setPointerCapture(event.pointerId);
+  };
+  stage.onpointermove = event => {
+    if (!start || !event.isPrimary) return;
+    const [x, y] = point(event);
+    box = {x: Math.min(x, start[0]), y: Math.min(y, start[1]),
+      width: Math.abs(x - start[0]), height: Math.abs(y - start[1])};
+    paint();
+  };
+  stage.onpointerup = stage.onpointercancel = () => { start = null; };
+  stage.onkeydown = event => {
+    const direction = {ArrowLeft: [-.025, 0], ArrowRight: [.025, 0],
+      ArrowUp: [0, -.025], ArrowDown: [0, .025]}[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const [x, y] = direction;
+    if (event.shiftKey) {
+      box.width = Math.max(.02, clamp(box.width + x, 1 - box.x));
+      box.height = Math.max(.02, clamp(box.height + y, 1 - box.y));
+    } else {
+      box.x = clamp(box.x + x, 1 - box.width);
+      box.y = clamp(box.y + y, 1 - box.height);
+    }
+    paint();
+  };
+  confirm.onclick = () => {
+    try {
+      const width = photo.naturalWidth * box.width;
+      const height = photo.naturalHeight * box.height;
+      const scale = Math.min(1, 1024 / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(photo, photo.naturalWidth * box.x, photo.naturalHeight * box.y,
+        width, height, 0, 0, canvas.width, canvas.height);
+      onCrop(canvas.toDataURL('image/jpeg', .9));
+      dialog.close();
+    } catch {
+      status.textContent = 'Could not create a close-up of this photo.';
+    }
+  };
+  photo.onload = () => {
+    status.textContent = '';
+    paint();
+  };
+  photo.onerror = () => {
+    confirm.disabled = true;
+    status.textContent = 'Could not open this photo.';
+  };
+  photo.removeAttribute('src');
+  photo.src = url;
+  status.textContent = 'Loading photo…';
+  confirm.disabled = true;
+  dialog.showModal();
+  stage.focus();
+}
+
+function photoCloseUp(url) {
+  const row = element('div', undefined, 'photo-close-up');
+  const preview = element('img');
+  preview.alt = 'Selected close-up';
+  preview.hidden = true;
+  const select = resultButton('Add close-up', () => choosePhotoCrop(url, crop => {
+    preview.src = crop;
+    preview.hidden = remove.hidden = false;
+    select.textContent = 'Change close-up';
+  }));
+  const remove = resultButton('Remove close-up', () => {
+    preview.removeAttribute('src');
+    preview.hidden = remove.hidden = true;
+    select.textContent = 'Add close-up';
+    select.focus();
+  });
+  remove.hidden = true;
+  row.append(preview, select, remove);
+  return {
+    row,
+    get url() { return preview.getAttribute('src'); },
+    disable(value) { select.disabled = remove.disabled = value; },
+  };
+}
+
+function closeUpPayload(url) {
+  return url ? {close_up: url.split(',', 2)[1]} : {};
+}
+
+function attachCloseUpPreview(requests, url) {
+  for (const request of requests || []) {
+    if (request.close_up && url) request.close_up.preview = url;
+  }
+}
+
 function openPhotoQuestion(photoInput, url, useAnswer) {
   const preview = element('img', undefined, 'assistant-source');
   preview.src = url;
@@ -736,7 +855,8 @@ function openPhotoQuestion(photoInput, url, useAnswer) {
   label.append(input);
   const send = element('button', 'Send question', 'primary');
   send.type = 'submit';
-  form.append(label, send);
+  const closeUp = photoCloseUp(url);
+  form.append(label, closeUp.row, send);
   const status = element('p', '', 'hint');
   status.setAttribute('role', 'status');
   const answer = element('p', '', 'prompt-chat-reply photo-answer');
@@ -749,12 +869,14 @@ function openPhotoQuestion(photoInput, url, useAnswer) {
     const question = input.value.trim();
     if (send.disabled || !question) return;
     send.disabled = input.readOnly = true;
+    closeUp.disable(true);
+    const crop = closeUp.url;
     status.textContent = 'Looking at the photo…';
     answer.hidden = use.hidden = true;
     displayStream(answer, '', true);
     let received = '';
     try {
-      const result = await streamApi('photo-question', {...model, ...await photoInput(), question,
+      const result = await streamApi('photo-question', {...model, ...await photoInput(), question, ...closeUpPayload(crop),
         include_inputs: Boolean(useAnswer)}, chunk => {
         if (!answer.isConnected || !$('resultDialog').open) return;
         answer.hidden = false;
@@ -766,6 +888,7 @@ function openPhotoQuestion(photoInput, url, useAnswer) {
         displayStream(answer, result.answer, true);
         status.textContent = '';
         if (useAnswer) {
+          attachCloseUpPreview(result.requests, crop);
           use.hidden = false;
           use.onclick = () => useAnswer(question, result, model);
         }
@@ -776,11 +899,88 @@ function openPhotoQuestion(photoInput, url, useAnswer) {
       status.textContent = error.message;
     } finally {
       send.disabled = input.readOnly = false;
+      closeUp.disable(false);
     }
   };
   showResultDialog('Ask about this photo', preview, form, status, answer, use);
   input.focus();
 }
+
+$('checkDescription').onclick = () => {
+  const description = $('imageDescription');
+  const original = description.value;
+  const photo = $('describePreview').src;
+  if (!original.trim() || !photo || description.readOnly) return;
+  const model = describeModelPayload();
+  const preview = element('img', undefined, 'assistant-source');
+  preview.src = photo;
+  preview.alt = 'Photo being checked';
+  const closeUp = photoCloseUp(photo);
+  const grid = element('div', undefined, 'prompt-review-grid');
+  const before = element('label', 'Current description');
+  const current = element('textarea');
+  Object.assign(current, {value: original, rows: 8, readOnly: true});
+  before.append(current);
+  const after = element('label', 'Suggested description');
+  const proposed = element('textarea');
+  Object.assign(proposed, {rows: 8, maxLength: 20000, readOnly: true});
+  after.append(proposed);
+  grid.append(before, after);
+  const status = element('p', '', 'hint');
+  status.setAttribute('role', 'status');
+  let trace = [];
+  const actions = element('div', undefined, 'row');
+  const apply = resultButton('Use suggested description', () => {
+    if ($('describePreview').src !== photo || description.value !== original || description.readOnly) {
+      status.textContent = 'The photo or description changed. Start a new check.';
+      return;
+    }
+    if (!proposed.value.trim() || proposed.value.length > 20000) {
+      status.textContent = 'Enter a description of up to 20,000 characters.';
+      proposed.focus();
+      return;
+    }
+    description.value = proposed.value;
+    lastDescriptionInputs = {
+      request: lastDescriptionInputs?.request || {mode: 'describe', ...model},
+      requests: [...(lastDescriptionInputs?.requests || []), ...trace],
+    };
+    updateDescriptionActions();
+    $('resultDialog').close();
+    description.focus();
+  }, 'primary');
+  apply.hidden = true;
+  const check = resultButton('Check against photo', async () => {
+    check.disabled = true;
+    closeUp.disable(true);
+    apply.hidden = true;
+    proposed.readOnly = true;
+    displayStream(proposed, '', true);
+    status.textContent = 'Checking the description against the photo…';
+    const crop = closeUp.url;
+    let received = '';
+    try {
+      const result = await streamApi('check-description', {...model, ...await describePhotoInput(),
+        description: original, ...closeUpPayload(crop)}, chunk => {
+        if (proposed.isConnected && $('resultDialog').open) displayStream(proposed, received += chunk);
+      });
+      displayStream(proposed, result.description, true);
+      trace = result.requests;
+      attachCloseUpPreview(trace, crop);
+      proposed.readOnly = false;
+      apply.hidden = false;
+      status.textContent = 'Review or edit the suggestion before using it.';
+    } catch (error) {
+      displayStream(proposed, '', true);
+      status.textContent = error.message;
+    } finally {
+      check.disabled = false;
+      closeUp.disable(false);
+    }
+  }, 'primary');
+  actions.append(check, apply);
+  showResultDialog('Check photo details', preview, closeUp.row, grid, status, actions);
+};
 
 async function reviewPhotoDetail(question, result, model, stillSelected) {
   const description = $('imageDescription');

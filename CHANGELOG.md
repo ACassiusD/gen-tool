@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.37
+
+- Use **Check details** to compare a photo description with an editable second pass from your vision model before applying it.
+- Add an optional close-up to **Check details** or **Ask about this photo**. Both views are sent together, and **View inputs** shows the close-up for accepted description edits.
+
 ## 0.9.36
 
 - Send photo questions through KoboldCpp’s chat endpoint so the model receives the expected conversation format. Older Kobold servers can still use the legacy endpoint.

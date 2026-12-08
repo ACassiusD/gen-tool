@@ -1135,6 +1135,7 @@ function updateDescriptionActions() {
     ? 'Uses the description currently on screen.' : 'GenTool will describe the photo, then use that description to recreate it.';
   $('writeDescription').hidden = hasDescription;
   $('copyDescription').disabled = $('sendDescription').disabled = !hasDescription;
+  $('checkDescription').hidden = !hasPhoto || !hasDescription;
   $('descriptionInputs').hidden = !lastDescriptionInputs;
 }
 $('imageDescription').oninput = updateDescriptionActions;
@@ -2144,6 +2145,17 @@ function renderInputViewer(viewer, data, job, localImage, selected = '') {
         figure.append(photo);
       } else figure.append(element('p', 'Image preview unavailable for this request.', 'hint'));
       figure.append(element('figcaption', title));
+      panel.append(figure);
+    }
+    if (entry.close_up) {
+      const figure = element('figure', undefined, 'input-attachment');
+      if (entry.close_up.preview) {
+        const photo = element('img');
+        photo.src = entry.close_up.preview;
+        photo.alt = 'Close-up sent with this request';
+        figure.append(photo);
+      }
+      figure.append(element('figcaption', 'Attached close-up'));
       panel.append(figure);
     }
     for (const [name, value] of fields) {
