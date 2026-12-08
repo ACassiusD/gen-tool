@@ -25,6 +25,7 @@ class MockService(BaseHTTPRequestHandler):
     queued = []
     llm_requests = []
     uploaded = False
+    chat_available = True
     resolution_catalog = {'input': {'required': {
         'aspect_ratio': ['COMBO', {'options': ['1:1 (Square)', '2:3 (Portrait Photo)', '16:9 (Widescreen)']}],
     }}}
@@ -56,12 +57,27 @@ class MockService(BaseHTTPRequestHandler):
                     answer = json.dumps({'changes': [{'find': 'long hair', 'replacement': 'a short blunt bob'}]})
                 elif 'Question:\nHow is the hair styled?' in data['prompt']:
                     answer = 'The person has a short blunt bob.'
+                elif 'Question:\nWhat color is the mug?' in data['prompt']:
+                    answer = 'The mug is green.'
                 if self.path.endswith('/stream'):
                     events = [f"data: {json.dumps({'token': chunk})}\n\n" for chunk in (answer[:20], answer[20:])]
                     return self.reply(''.join(events).encode(), 'text/event-stream')
                 result = {'results': [{'text': answer}]}
             elif self.path == '/v1/chat/completions':
+                if not self.chat_available:
+                    self.send_error(404)
+                    return
                 type(self).llm_requests.append(data)
+                user_content = data['messages'][-1]['content']
+                if isinstance(user_content, list):
+                    question = user_content[0]['text']
+                    if 'Question:\nWhat color is the mug?' in question:
+                        answer = 'The mug is green.'
+                        if data.get('stream'):
+                            event = {'choices': [{'delta': {'content': answer}}]}
+                            return self.reply(f'data: {json.dumps(event)}\n\ndata: [DONE]\n\n'.encode(),
+                                              'text/event-stream')
+                        return self.reply(json.dumps({'choices': [{'message': {'content': answer}}]}).encode())
                 routed_replies = {
                     'vision-a.kcpps': 'A green mug near a notebook.',
                     'vision-b.kcpps': 'An open notebook on a warmly lit table.',
@@ -1279,10 +1295,23 @@ class PipelineTests(unittest.TestCase):
                         self.assertEqual(sent['messages'][0]['content'][1], described['messages'][0]['content'][1])
                         self.assertIn('What is near the mug?', sent['messages'][0]['content'][0]['text'])
                     app.request(url, '/api/photo-question', {'reference_image': encoded, 'question': 'What color is the mug?'}, headers=headers)
-                    self.assertEqual(MockService.llm_requests[-1]['images'], [encoded])
+                    entry = MockService.llm_requests[-1]['messages'][0]['content']
+                    self.assertEqual(entry[1]['image_url']['url'], 'data:image/png;base64,' + encoded)
                     self.assertFalse(MockService.queued)
                 finally:
                     server.shutdown()
+
+    def test_kobold_photo_question_streams_chat_and_keeps_legacy_endpoint_support(self):
+        png = b'\x89PNG\r\n\x1a\nPNG fixture'
+        payload = {'reference_image': base64.b64encode(png).decode(), 'question': 'What color is the mug?'}
+        for chat_available, route in ((True, '/v1/chat/completions'), (False, '/api/extra/generate/stream')):
+            with self.subTest(route=route), patch.object(MockService, 'chat_available', chat_available):
+                config, requests = app.capture_llm_inputs(self.config, 'Ask about photo')
+                chunks = []
+                self.assertEqual(app.ask_about_photo(config, payload, chunks.append), {'answer': 'The mug is green.'})
+                self.assertEqual(''.join(chunks), 'The mug is green.')
+                self.assertEqual(requests[-1]['route'], route)
+                self.assertEqual(requests[-1]['attachment'], {'mime': 'image/png', 'bytes': len(png)})
 
     def test_photo_detail_refines_only_the_targeted_part_of_the_description(self):
         original = 'On the left, a person with long hair wears a green jacket. Another person holds a red mug.'

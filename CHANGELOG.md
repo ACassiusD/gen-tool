@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.36
+
+- Send photo questions through KoboldCpp’s chat endpoint so the model receives the expected conversation format. Older Kobold servers can still use the legacy endpoint.
+
 ## 0.9.35
 
 - Pick a workflow’s aspect ratio and open the workflow folder from **Edit workflow**.

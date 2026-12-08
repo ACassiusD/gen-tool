@@ -795,9 +795,18 @@ def ask_about_photo(config, payload, on_text=None):
               'When a name for a hairstyle, pose, or object is uncertain, describe its visible form. For poses, '
               'assign relevant limbs and contact points to the correct people. If a detail is unclear or hidden, say so.\n\n'
               'Question:\n' + question.strip())
-    answer = llm_completion(config, prompt, image, max_tokens=1200, temperature=0.2, on_text=on_text)
+    completion = {'max_tokens': 1200, 'temperature': 0.2, 'on_text': on_text}
+    try:
+        # Chat applies the model's turn template. Some KoboldCpp models stop on a bare question.
+        answer = llm_completion(config, prompt, image, messages=[{'role': 'user', 'content': prompt}],
+                                **completion)
+    except ValueError as exc:
+        if (selected_llm(config, image)['provider'] != 'kobold'
+                or getattr(exc.__cause__, 'code', None) not in (404, 405, 501)):
+            raise
+        answer = llm_completion(config, prompt, image, **completion)
     if not isinstance(answer, str) or not answer.strip():
-        raise ValueError('The vision model returned an empty answer. Check your LLM settings and try again.')
+        raise ValueError('The vision model returned an empty answer. Try a different vision profile or rephrase the question.')
     return {'answer': answer.strip()}
 
 
